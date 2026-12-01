@@ -401,7 +401,8 @@ export function createBot(
       appConfig,
       db,
       configService,
-      serverManager
+      serverManager,
+      vkApi
     );
   });
 
@@ -927,7 +928,7 @@ export function createBot(
     operationLocks.add(lockKey);
     await ctx.answerCallbackQuery({ text: "Продлеваю конфиги…" });
     try {
-      const count = await db.extendAllActiveConfigs(period.duration);
+      const count = await configService.extendAllActiveConfigs(period.duration);
       await edit(
         ctx,
         `✅ Массовое продление завершено.\n\nПродлено конфигов: ${count}\nДобавлено каждому: ${period.label}.`,
@@ -1437,7 +1438,7 @@ export function createBot(
         : dateAfterDays(Number(period), appConfig.timezone);
     const expiresAt = expiryFromDate(date, appConfig.timezone)!;
     await ctx.answerCallbackQuery({ text: "Выполняю…" });
-    await applyDateTarget(ctx, target, expiresAt, appConfig, db, configService, serverManager);
+    await applyDateTarget(ctx, target, expiresAt, appConfig, db, configService, serverManager, vkApi);
   });
 
   bot.callbackQuery(/^dc\|([ibe])\|(.+)$/, async (ctx) => {
@@ -2001,7 +2002,8 @@ async function applyDateTarget(
   appConfig: AppConfig,
   db: AppDatabase,
   service: ConfigService,
-  serverManager: ServerManager
+  serverManager: ServerManager,
+  vkApi?: VkApiClient
 ): Promise<void> {
   const lockKey =
     target.kind === "issue"
@@ -2068,18 +2070,34 @@ async function applyDateTarget(
     if (!config || config.status === "revoked")
       throw new Error("Конфиг не найден");
     const updated = await service.changeExpiry(config, expiresAt);
+    const fileChanged = config.clientName !== updated.clientName;
     const user = await db.getUserById(updated.userId);
-    if (user)
-      await notifyConfigReady(
-        ctx,
-        user,
-        updated,
-        appConfig,
-        "✅ Срок действия конфига изменён."
-      );
+    const message = fileChanged
+      ? "✅ Доступ восстановлен. Старый сертификат был отозван. Скачайте новый файл и замените профиль в OpenVPN."
+      : "✅ Срок действия изменён. Можно пользоваться текущим файлом.";
+    if (!isExpired(updated.expiresAt)) {
+      if (user) await notifyConfigReady(ctx, user, updated, appConfig, message, fileChanged);
+      if (vkApi) {
+        const peerId = await db.getVkNotificationPeer(updated.userId).catch(error => {
+          logError(error);
+          return null;
+        });
+        if (peerId !== null) {
+          await vkApi.sendMessage({
+            peerId,
+            message: `${message}\n«${updated.displayName}» действует до ${formatDate(updated.expiresAt, appConfig.timezone)}.`,
+            ...(fileChanged ? { keyboard: vkKeyboard([[{
+              label: "📥 Скачать новый файл",
+              action: { a: "download", id: updated.id },
+              color: "positive",
+            }]]) } : {}),
+          }).catch(logError);
+        }
+      }
+    }
     await respond(
       ctx,
-      `Новый срок для «${updated.displayName}»: ${formatDate(expiresAt, appConfig.timezone)}.`,
+      `Новый срок для «${updated.displayName}»: ${formatDate(expiresAt, appConfig.timezone)}.${fileChanged ? "\nФайл заменён. Для подключения клиенту нужен новый профиль." : ""}`,
       new InlineKeyboard()
         .text("🔎 Открыть конфиг", `ac|${updated.id}`)
         .row()
@@ -2109,15 +2127,18 @@ async function notifyConfigReady(
   user: UserRecord,
   config: VpnConfigRecord,
   appConfig: AppConfig,
-  prefix: string
+  prefix: string,
+  fileChanged = false
 ): Promise<void> {
   if (!user.telegramId) return;
+  const keyboard = new InlineKeyboard();
+  if (fileChanged) keyboard.text("📥 Скачать новый файл", `dl|${config.id}`).row();
   await ctx.api
     .sendMessage(
       user.telegramId,
       `${prefix}\n«${config.displayName}» действует до ${formatDate(config.expiresAt, appConfig.timezone)}.`,
       {
-        reply_markup: new InlineKeyboard()
+        reply_markup: keyboard
           .text("🔎 Открыть конфиг", `uc|${config.id}`)
           .row()
           .text("🏠 Главное меню", "m"),

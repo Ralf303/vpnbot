@@ -10,6 +10,8 @@ LOCK_FILE="/run/lock/openvpn-bot-helper.lock"
 TRAFFIC_LOCK_FILE="/run/lock/openvpn-bot-traffic.lock"
 VPN_SUBNET="10.8.0.0/24"
 TRAFFIC_EVENTS_DIR="/var/lib/openvpn-bot/traffic-events"
+SUSPENDED_DIR="$OPENVPN_DIR/vpnbot-suspended"
+MANAGEMENT_SOCKET="$OPENVPN_DIR/vpnbot-management/control.sock"
 
 die() {
   printf '%s\n' "$1" >&2
@@ -43,16 +45,51 @@ render_client() {
   local inline="$PKI_DIR/inline/private/$client.inline"
   [[ -f "$inline" ]] || die "Данные клиента не найдены"
   grep -vh '^#' "$CLIENT_COMMON" "$inline"
+
+  # Easy-RSA includes the CA and client keys in its bundle. The shared
+  # control-channel key comes from the OpenVPN instance, not from Easy-RSA.
+  local server_config="$OPENVPN_DIR/server.conf"
+  if systemctl is-active --quiet openvpn-server@server-tcp.service; then
+    server_config="$OPENVPN_DIR/server-tcp.conf"
+  fi
+  if [[ -r "$server_config" ]] &&
+     awk '$1 == "tls-crypt" && ($2 == "tc.key" || $2 == "/etc/openvpn/server/tc.key") { found=1 } END { exit !found }' "$server_config" &&
+     ! grep -Eq '^[[:space:]]*(<tls-crypt>|tls-crypt[[:space:]])' "$CLIENT_COMMON" "$inline"; then
+    [[ -s "$OPENVPN_DIR/tc.key" ]] || die "Ключ tls-crypt не найден"
+    printf '\n<tls-crypt>\n'
+    cat "$OPENVPN_DIR/tc.key"
+    printf '\n</tls-crypt>\n'
+  fi
 }
 
 refresh_crl() {
   local group_name
   group_name="$(stat -c '%G' "$OPENVPN_DIR/crl.pem" 2>/dev/null || true)"
   [[ -n "$group_name" ]] || group_name="nogroup"
-  rm -f "$OPENVPN_DIR/crl.pem"
-  cp "$PKI_DIR/crl.pem" "$OPENVPN_DIR/crl.pem"
-  chown nobody:"$group_name" "$OPENVPN_DIR/crl.pem"
-  chmod 0644 "$OPENVPN_DIR/crl.pem"
+  local temp
+  temp="$(mktemp "$OPENVPN_DIR/.crl.XXXXXX")"
+  install -o nobody -g "$group_name" -m 0644 "$PKI_DIR/crl.pem" "$temp"
+  mv -f -- "$temp" "$OPENVPN_DIR/crl.pem"
+}
+
+disconnect_client() {
+  python3 - "$MANAGEMENT_SOCKET" "$1" <<'PY'
+import socket
+import sys
+
+path, name = sys.argv[1:]
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+    connection.settimeout(5)
+    connection.connect(path)
+    connection.sendall(f"kill {name}\n".encode())
+    with connection.makefile() as output:
+        for line in output:
+            if line.startswith("SUCCESS:") or line.strip() == f"ERROR: common name '{name}' not found":
+                sys.exit(0)
+            if line.startswith("ERROR:"):
+                break
+sys.exit("OpenVPN не подтвердил отключение клиента")
+PY
 }
 
 print_active_sessions() {
@@ -133,7 +170,7 @@ cleanup_managed_server() {
     "$OPENVPN_DIR/server.key" "$OPENVPN_DIR/dh.pem" "$OPENVPN_DIR/crl.pem" \
     "$OPENVPN_DIR/tc.key" "$OPENVPN_DIR/ta.key"
   rm -f -- "$relay_unit" /usr/local/sbin/openvpn-traffic-disconnect
-  rm -rf -- "$relay_dir" "$TRAFFIC_EVENTS_DIR"
+  rm -rf -- "$relay_dir" "$TRAFFIC_EVENTS_DIR" "$SUSPENDED_DIR" "${MANAGEMENT_SOCKET%/*}"
   systemctl daemon-reload
   printf 'VPNBOT_CLEANUP_OK\n'
 }
@@ -148,16 +185,16 @@ case "$command" in
     ;;
   list|stats|traffic-sessions|traffic-ack|active-sessions)
     ;;
-  create|download|revoke)
+  create|download|revoke|suspend|resume)
     validate_client "${2:-}"
     ;;
   *)
-    die "Допустимые команды: create, download, revoke, list, stats, traffic-sessions, traffic-ack, active-sessions, cleanup"
+    die "Допустимые команды: create, download, revoke, suspend, resume, list, stats, traffic-sessions, traffic-ack, active-sessions, cleanup"
     ;;
 esac
 
 validate_installation
-if [[ "$command" == create || "$command" == download || "$command" == revoke || "$command" == list ]]; then
+if [[ "$command" =~ ^(create|download|revoke|suspend|resume|list)$ ]]; then
   exec 9>"$LOCK_FILE"
   flock -w 30 9 || die "Сервер занят другой операцией"
 fi
@@ -179,6 +216,29 @@ case "$command" in
     is_valid_client "$client" || die "Клиент не активен"
     render_client "$client"
     ;;
+  suspend|resume)
+    client="$2"
+    if is_revoked_client "$client"; then
+      printf 'revoked\n'
+      exit 0
+    fi
+    is_valid_client "$client" || die "Активный сертификат не найден"
+    [[ -d "$SUSPENDED_DIR" && -S "$MANAGEMENT_SOCKET" ]] || die "Управление доступом OpenVPN не настроено"
+    marker="$SUSPENDED_DIR/$client"
+    if [[ "$command" == suspend ]]; then
+      temp="$(mktemp "$SUSPENDED_DIR/.disable.XXXXXX")"
+      printf 'disable\n' > "$temp"
+      chmod 0644 "$temp"
+      mv -f -- "$temp" "$marker"
+      disconnect_client "$client"
+      printf 'suspended\n'
+    elif [[ -f "$marker" ]]; then
+      rm -- "$marker"
+      printf 'resumed\n'
+    else
+      printf 'unchanged\n'
+    fi
+    ;;
   revoke)
     client="$2"
     if is_revoked_client "$client"; then
@@ -190,6 +250,10 @@ case "$command" in
     ./easyrsa --batch --days=3650 gen-crl >/dev/null 2>&1
     rm -f "$PKI_DIR/reqs/$client.req" "$PKI_DIR/private/$client.key"
     refresh_crl
+    if [[ -S "$MANAGEMENT_SOCKET" ]]; then
+      disconnect_client "$client" || true
+    fi
+    rm -f -- "$SUSPENDED_DIR/$client"
     ;;
   list)
     awk -F= '$1 ~ /^V/ && $NF != "server" { print $NF }' "$PKI_DIR/index.txt"

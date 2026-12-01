@@ -85,7 +85,8 @@ describe("напоминания об окончании", () => {
       {} as OpenVpnGateway,
       appConfig,
       {} as TrafficService,
-      testResolver
+      testResolver,
+      { suspendExpired: vi.fn() }
     );
     const now = DateTime.fromISO("2026-07-29T10:00:00", {
       zone: appConfig.timezone,
@@ -141,7 +142,8 @@ describe("отложенный отзыв перевыпущенных конф�
       { revokeClient } as unknown as OpenVpnGateway,
       appConfig,
       {} as TrafficService,
-      testResolver
+      testResolver,
+      { suspendExpired: vi.fn() }
     );
     const now = DateTime.fromJSDate(scheduledAt).plus({ minutes: 1 });
 
@@ -173,7 +175,8 @@ describe("отложенный отзыв перевыпущенных конф�
       { revokeClient } as unknown as OpenVpnGateway,
       appConfig,
       {} as TrafficService,
-      testResolver
+      testResolver,
+      { suspendExpired: vi.fn() }
     );
 
     await jobs.revokeRecreatedClients(

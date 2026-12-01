@@ -67,6 +67,20 @@ export class OpenVpnGateway {
     await this.execute(server, ["revoke", clientName]);
   }
 
+  async suspendClient(server: VpnServerTarget, clientName: string): Promise<"suspended" | "revoked"> {
+    verifyClientName(clientName);
+    const result = (await this.execute(server, ["suspend", clientName])).toString().trim();
+    if (result === "suspended" || result === "revoked") return result;
+    throw new Error("Не удалось подтвердить блокировку OpenVPN");
+  }
+
+  async resumeClient(server: VpnServerTarget, clientName: string): Promise<"resumed" | "unchanged" | "revoked"> {
+    verifyClientName(clientName);
+    const result = (await this.execute(server, ["resume", clientName])).toString().trim();
+    if (result === "resumed" || result === "unchanged" || result === "revoked") return result;
+    throw new Error("Не удалось подтвердить восстановление доступа OpenVPN");
+  }
+
   async listClients(server: VpnServerTarget): Promise<string[]> {
     const output = await this.execute(server, ["list"]);
     return output

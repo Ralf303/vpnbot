@@ -348,7 +348,7 @@ export APT_LISTCHANGES_FRONTEND=none
 export NEEDRESTART_MODE=l
 
 apt-get update -qq
-apt-get install -y -qq openssh-server openssl ca-certificates curl sudo
+apt-get install -y -qq openssh-server openssl ca-certificates curl sudo python3
 
 SSH_DIR="/etc/ssh"
 VPNBOT_STAGE=keys
@@ -401,7 +401,9 @@ grep -q '^status ' "\\$SERVER_CONF" || echo 'status /run/openvpn-server/server-s
 grep -q '^status-version' "\\$SERVER_CONF" || echo 'status-version 3' >> "\\$SERVER_CONF"
 grep -q '^client-disconnect' "\\$SERVER_CONF" || echo 'client-disconnect /usr/local/sbin/openvpn-traffic-disconnect' >> "\\$SERVER_CONF"
 systemctl enable openvpn-server@server.service >/dev/null 2>&1 || true
-systemctl restart openvpn-server@server.service
+curl -fsSL https://raw.githubusercontent.com/Ralf303/vpnbot/main/deploy/install-openvpn-expiry -o /usr/local/sbin/install-openvpn-expiry
+chmod 0755 /usr/local/sbin/install-openvpn-expiry
+/usr/local/sbin/install-openvpn-expiry server
 
 VPNBOT_STAGE=bot_account
 id -u vpn-bot >/dev/null 2>&1 || useradd -m -s /bin/sh vpn-bot

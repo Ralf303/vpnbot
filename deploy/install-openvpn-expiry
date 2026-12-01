@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+instance="${1:-}"
+case "$instance" in
+  server|server-tcp) ;;
+  *) echo 'Expected OpenVPN instance server or server-tcp' >&2; exit 1 ;;
+esac
+
+directory=/etc/openvpn/server
+config="$directory/$instance.conf"
+ccd="$directory/vpnbot-suspended"
+management="$directory/vpnbot-management/control.sock"
+unit="openvpn-server@$instance.service"
+[[ -f "$config" && ! -L "$config" ]]
+command -v python3 >/dev/null
+
+if grep -Eq '^[[:space:]]*(ccd-exclusive|chroot|config)[[:space:]]' "$config"; then
+  echo 'Existing OpenVPN options require manual integration of expiry control' >&2
+  exit 1
+fi
+for option in client-config-dir management management-client-user; do
+  case "$option" in
+    client-config-dir) expected="$option $ccd" ;;
+    management) expected="$option $management unix" ;;
+    management-client-user) expected="$option root" ;;
+  esac
+  existing="$(awk -v name="$option" '$1 == name { print }' "$config")"
+  [[ -z "$existing" || "$existing" == "$expected" ]] || {
+    echo "Conflicting OpenVPN option: $option" >&2
+    exit 1
+  }
+done
+
+install -d -o root -g root -m 0755 "$ccd"
+install -d -o root -g root -m 0700 "${management%/*}"
+backup="$(mktemp "$directory/.expiry-backup.XXXXXX")"
+cp -p -- "$config" "$backup"
+trap 'rm -f -- "$backup"' EXIT
+for line in "client-config-dir $ccd" "management $management unix" "management-client-user root"; do
+  if ! grep -Fxq "$line" "$config"; then
+    printf '\n%s\n' "$line" >> "$config"
+  fi
+done
+
+check_management() {
+  python3 - "$management" <<'PY'
+import socket
+import sys
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+    connection.settimeout(3)
+    connection.connect(sys.argv[1])
+    connection.sendall(b"pid\n")
+    with connection.makefile() as output:
+        if not any(line.startswith("SUCCESS: pid=") for line in output):
+            sys.exit(1)
+PY
+}
+
+if cmp -s "$backup" "$config" && check_management; then
+  exit 0
+fi
+if systemctl restart "$unit" && systemctl is-active --quiet "$unit" && check_management; then
+  exit 0
+fi
+mv -f -- "$backup" "$config"
+systemctl restart "$unit"
+exit 1

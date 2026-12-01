@@ -5,7 +5,7 @@ import type { AppConfig } from "./config.js";
 import { AppDatabase } from "./database.js";
 import type { UserRecord, VpnConfigRecord } from "./domain.js";
 import { OpenVpnGateway } from "./openvpn.js";
-import type { ServerResolver } from "./config-service.js";
+import type { ConfigService, ServerResolver } from "./config-service.js";
 import { daysUntilExpiry, formatDate, isRevocationDue } from "./time.js";
 import { TrafficService } from "./traffic-service.js";
 
@@ -23,7 +23,8 @@ export class BackgroundJobs {
     private readonly vpn: OpenVpnGateway,
     private readonly config: AppConfig,
     private readonly traffic: TrafficService,
-    private readonly servers: ServerResolver
+    private readonly servers: ServerResolver,
+    private readonly configs: Pick<ConfigService, "suspendExpired">
   ) {}
 
   start(): void {
@@ -36,7 +37,7 @@ export class BackgroundJobs {
       )
     );
     this.tasks.push(
-      cron.schedule("5 * * * *", () => void this.revokeExpired(), {
+      cron.schedule("5 * * * *", () => void this.suspendExpired(), {
         timezone: this.config.timezone,
       })
     );
@@ -51,7 +52,7 @@ export class BackgroundJobs {
       })
     );
     void this.sendReminders();
-    void this.revokeExpired();
+    void this.suspendExpired();
     void this.syncTraffic();
     void this.revokeRecreatedClients();
   }
@@ -161,20 +162,17 @@ export class BackgroundJobs {
     }
   }
 
-  async revokeExpired(now = DateTime.now()): Promise<void> {
+  async suspendExpired(now = DateTime.now()): Promise<void> {
     if (this.revocationsRunning) return;
     this.revocationsRunning = true;
     try {
       for (const config of await this.db.listActiveConfigs()) {
         if (!isRevocationDue(config.expiresAt, now)) continue;
         try {
-          const target = await this.servers.resolveTarget(config.serverKey);
-          if (!target) throw new Error(`Сервер ${config.serverKey} не подключён`);
-          await this.vpn.revokeClient(target, config.clientName);
-          await this.db.markExpired(config.id);
+          await this.configs.suspendExpired(config.id, now);
         } catch (error) {
           console.error(
-            `Не удалось автоматически отозвать ${config.clientName}`,
+            `Не удалось приостановить доступ ${config.clientName}`,
             error
           );
         }

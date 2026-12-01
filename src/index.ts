@@ -25,7 +25,7 @@ const trafficService = new TrafficService(db, vpn, serverManager);
 const gameProfiles = new GameProfileService(config, serverManager);
 const vkApi = config.vk ? new VkApiClient(config.vk.token, config.vk.groupId) : undefined;
 const { bot } = createBot(config, db, configService, trafficService, serverManager, vkApi, egress, gameProfiles);
-const jobs = new BackgroundJobs(bot, db, vpn, config, trafficService, serverManager);
+const jobs = new BackgroundJobs(bot, db, vpn, config, trafficService, serverManager, configService);
 const vkBot = vkApi
   ? new VkBot(
       vkApi,

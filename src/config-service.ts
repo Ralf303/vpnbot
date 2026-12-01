@@ -7,7 +7,8 @@ import type {
   VpnConfigRecord,
 } from "./domain.js";
 import { vpnFileName } from "./file-name.js";
-import { hiddenAtFromExpiry, isExpired } from "./time.js";
+import { DateTime } from "luxon";
+import { hiddenAtFromExpiry, isExpired, isRevocationDue } from "./time.js";
 import type { VpnServerTarget } from "./openvpn.js";
 import type { VpnProfileOptions } from "./config.js";
 import { prepareVpnProfile } from "./vpn-profile.js";
@@ -16,6 +17,8 @@ export interface VpnOperations {
   createClient(server: VpnServerTarget, clientName: string): Promise<Buffer>;
   downloadClient(server: VpnServerTarget, clientName: string): Promise<Buffer>;
   revokeClient(server: VpnServerTarget, clientName: string): Promise<void>;
+  suspendClient(server: VpnServerTarget, clientName: string): Promise<"suspended" | "revoked">;
+  resumeClient(server: VpnServerTarget, clientName: string): Promise<"resumed" | "unchanged" | "revoked">;
   listClients(server: VpnServerTarget): Promise<string[]>;
 }
 
@@ -37,6 +40,19 @@ function randomClientName(): string {
 
 export class ConfigService {
   private readonly rotationLocks = new Set<string>();
+  private expiryQueue: Promise<void> = Promise.resolve();
+
+  private async withExpiryLock<T>(operation: () => Promise<T>): Promise<T> {
+    const previous = this.expiryQueue;
+    let release!: () => void;
+    this.expiryQueue = new Promise<void>(resolve => { release = resolve; });
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+    }
+  }
 
   constructor(
     private readonly db: AppDatabase,
@@ -136,8 +152,40 @@ export class ConfigService {
     config: VpnConfigRecord,
     expiresAt: string
   ): Promise<VpnConfigRecord> {
+    return this.withExpiryLock(async () => {
+      const current = await this.db.getConfig(config.id);
+      if (!current || current.status === "revoked") throw new Error("Конфиг отозван");
+      return this.changeCurrentExpiry(current, expiresAt);
+    });
+  }
+
+  async suspendExpired(id: string, now: DateTime<true>): Promise<void> {
+    await this.withExpiryLock(async () => {
+      const current = await this.db.getConfig(id);
+      if (!current || current.status !== "active" || !isRevocationDue(current.expiresAt, now)) return;
+      const target = await this.requireTarget(current.serverKey);
+      const state = await this.vpn.suspendClient(target, current.clientName);
+      await this.db.markExpired(id, state === "revoked");
+    });
+  }
+
+  async extendAllActiveConfigs(period: { days?: number; months?: number; years?: number }): Promise<number> {
+    return this.withExpiryLock(() => this.db.extendAllActiveConfigs(period));
+  }
+
+  private async changeCurrentExpiry(config: VpnConfigRecord, expiresAt: string): Promise<VpnConfigRecord> {
     const hiddenAt = hiddenAtFromExpiry(expiresAt);
-    if (config.status === "expired" || config.revokedAt) {
+    const needsResume = config.status === "expired" || isRevocationDue(config.expiresAt);
+    // Keep overdue profiles suspended when editing their date to another overdue date.
+    if (needsResume && isExpired(expiresAt)) {
+      await this.db.updateInactiveExpiry(config.id, expiresAt, hiddenAt);
+      return (await this.db.getConfig(config.id))!;
+    }
+    const resumeTarget = needsResume && !config.revokedAt
+      ? await this.requireTarget(config.serverKey)
+      : null;
+    const resumed = resumeTarget ? await this.vpn.resumeClient(resumeTarget, config.clientName) : "unchanged";
+    if (config.revokedAt || resumed === "revoked") {
       const target =
         (await this.servers.resolveTarget(config.serverKey)) ??
         (await this.selectIssueTarget());
@@ -162,7 +210,13 @@ export class ConfigService {
         throw error;
       }
     } else {
-      await this.db.updateExpiry(config.id, expiresAt, hiddenAt);
+      try {
+        await this.db.updateExpiry(config.id, expiresAt, hiddenAt);
+      } catch (error) {
+        if (resumed === "resumed" && resumeTarget)
+          await this.vpn.suspendClient(resumeTarget, config.clientName).catch(console.error);
+        throw error;
+      }
     }
     return (await this.db.getConfig(config.id))!;
   }
@@ -306,11 +360,15 @@ export class ConfigService {
   }
 
   async revoke(config: VpnConfigRecord): Promise<void> {
-    if (config.status !== "expired" && !config.revokedAt) {
-      const target = await this.requireTarget(config.serverKey);
-      await this.vpn.revokeClient(target, config.clientName);
-    }
-    await this.db.markRevoked(config.id);
+    await this.withExpiryLock(async () => {
+      const current = await this.db.getConfig(config.id);
+      if (!current || current.status === "revoked") return;
+      if (!current.revokedAt) {
+        const target = await this.requireTarget(current.serverKey);
+        await this.vpn.revokeClient(target, current.clientName);
+      }
+      await this.db.markRevoked(current.id);
+    });
   }
 
   private async createUniqueClient(target: VpnServerTarget): Promise<{

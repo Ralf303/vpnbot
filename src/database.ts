@@ -251,6 +251,14 @@ export class AppDatabase {
     return rows.flatMap(({ telegramId }) => telegramId ? [telegramId] : []);
   }
 
+  async getVkNotificationPeer(userId: number): Promise<number | null> {
+    const identity = await this.prisma.messengerIdentity.findUnique({
+      where: { userId_provider: { userId, provider: "vk" } },
+      select: { peerId: true, canMessage: true },
+    });
+    return identity?.canMessage && identity.peerId ? Number(identity.peerId) : null;
+  }
+
   async listBroadcastTargets(channel: BroadcastChannel, excludedTelegramId: string): Promise<BroadcastRecipient[]> {
     if (channel === "telegram") {
       const users = await this.prisma.user.findMany({
@@ -700,10 +708,17 @@ export class AppDatabase {
     return result;
   }
 
-  async markExpired(id: string): Promise<void> {
+  async updateInactiveExpiry(id: string, expiresAt: string, hiddenAt: string): Promise<void> {
     await this.prisma.vpnConfig.update({
       where: { id },
-      data: { status: "expired", revokedAt: new Date() },
+      data: { expiresAt: new Date(expiresAt), hiddenAt: new Date(hiddenAt) },
+    });
+  }
+
+  async markExpired(id: string, certificateRevoked: boolean): Promise<void> {
+    await this.prisma.vpnConfig.update({
+      where: { id },
+      data: { status: "expired", revokedAt: certificateRevoked ? new Date() : null },
     });
   }
 

@@ -27,6 +27,8 @@ function serverTarget(
 }
 
 class FakeVpn implements VpnOperations {
+  async suspendClient(): Promise<"suspended"> { return "suspended"; }
+  async resumeClient(): Promise<"unchanged"> { return "unchanged"; }
   readonly calls: string[] = [];
   readonly clients = new Map<string, string[]>([
     ["new", []],
