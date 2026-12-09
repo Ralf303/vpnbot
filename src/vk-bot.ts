@@ -315,6 +315,10 @@ export class VkBot {
       return this.showReissueServers(config, peerId, conversationMessageId);
     }
     if (action.a === "entry-trial") {
+      if (peerId !== vkId) {
+        await this.api.sendMessage({ peerId, message: "Откройте личный чат с ботом для получения файла." });
+        return;
+      }
       try {
         const { file, expiresAt } = await readEntryTrial(config);
         await this.api.sendDocument({ peerId, file, fileName: labeledVpnFileName(config.displayName + " (тест)", config.clientName), message: trialCaption(expiresAt, this.timezone) });

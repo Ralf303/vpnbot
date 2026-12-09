@@ -685,6 +685,7 @@ export function createBot(
   });
 
   bot.callbackQuery(/^trial\|([^|]+)$/, async (ctx) => {
+    if (ctx.chat?.type !== "private") return showAlert(ctx, "Откройте личный чат с ботом для получения файла.");
     const config = await ownedConfig(ctx, db, ctx.match[1]!);
     if (!config || !hasEntryTrial(config)) return showAlert(ctx, "Тестовый профиль недоступен.");
     await ctx.answerCallbackQuery();
