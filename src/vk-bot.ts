@@ -2,6 +2,7 @@ import { consumeVkAccountLinkCode, isVkAccountLinkCode } from "./account-link.js
 import type { AppDatabase } from "./database.js";
 import type { ConfigService } from "./config-service.js";
 import { hasEntryTrial, readEntryTrial, trialCaption, trialPrompt } from "./entry-trial.js";
+import { entryConfirmation, entryInstructions } from "./entry-migration.js";
 import type { UserRecord, VpnConfigRecord } from "./domain.js";
 import { labeledVpnFileName, vpnFileName } from "./file-name.js";
 import type { ServerManager } from "./server-manager.js";
@@ -300,7 +301,42 @@ export class VkBot {
     if (action.a === "cfg") {
       return this.showConfig(config, peerId, conversationMessageId);
     }
-    if (action.a === "download") return this.download(config, peerId);
+    if (process.env.VPN_REISSUE_SERVER_KEY && ["rotate", "rotate-confirm", "entry-finish"].includes(action.a)) {
+      if (peerId !== vkId) {
+        await this.api.sendMessage({ peerId, message: "Откройте личный чат с ботом." });
+        return;
+      }
+      if (action.a === "entry-finish") {
+        try {
+          await this.configService.finishEntry(config, action.server ?? "");
+          await this.api.sendMessage({ peerId, message: "Переход подтверждён. Старый файл поставлен на отключение." });
+        } catch {
+          await this.api.sendMessage({ peerId, message: "Подключитесь последним файлом из карточки, проверьте сайт и повторите подтверждение." });
+        }
+        return;
+      }
+      if (action.a === "rotate-confirm" && action.server !== config.clientName) {
+        await this.api.sendMessage({ peerId, message: "Откройте карточку конфига заново." });
+        return;
+      }
+      try {
+        const next = await this.configService.stageEntry(config);
+        await this.api.sendDocument({ peerId, file: next.file, fileName: labeledVpnFileName(config.displayName + " (Москва)", next.config.clientName), message: entryInstructions });
+        await this.api.sendMessage({ peerId, message: "Когда проверите новый профиль, подтвердите переход.", keyboard: keyboard([
+          [button(entryConfirmation, { a: "entry-finish", id: config.id, server: next.config.clientName })],
+        ]) });
+      } catch {
+        await this.api.sendMessage({ peerId, message: "Файл не отправлен. Повторите перевыпуск. Старый файл сохранён." });
+      }
+      return;
+    }
+    if (action.a === "download") {
+      if (config.serverKey === process.env.VPN_REISSUE_SERVER_KEY && peerId !== vkId) {
+        await this.api.sendMessage({ peerId, message: "Откройте личный чат с ботом." });
+        return;
+      }
+      return this.download(config, peerId);
+    }
     if (action.a === "rename") {
       this.pendingRename.set(String(vkId), config.id);
       await this.sendOrEdit({
@@ -478,6 +514,11 @@ export class VkBot {
         fileName: vpnFileName(config.clientName),
         message: `🔐 «${config.displayName}» — действует до ${formatDate(config.expiresAt, this.timezone)}.`,
       });
+      if (config.serverKey === process.env.VPN_REISSUE_SERVER_KEY && await this.db.prisma.entryMigration.findUnique({ where: { configId: config.id } })) {
+        await this.api.sendMessage({ peerId, message: entryInstructions, keyboard: keyboard([
+          [button(entryConfirmation, { a: "entry-finish", id: config.id, server: config.clientName })],
+        ]) });
+      }
     } catch (error) {
       console.error(`Не удалось отправить VK-файл ${config.id}`, error);
       await this.api.sendMessage({

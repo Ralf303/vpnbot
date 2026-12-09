@@ -1,4 +1,6 @@
 import { PrismaPg } from "@prisma/adapter-pg";
+import { randomBytes } from "node:crypto";
+import type { Prisma } from "./generated/prisma/client.js";
 import { DateTime } from "luxon";
 import type { BroadcastChannel, BroadcastRecipient } from "./broadcast-service.js";
 import type {
@@ -30,6 +32,15 @@ function mapUser(row: User): UserRecord {
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+async function lockActiveConfig(tx: Prisma.TransactionClient, id: string) {
+  await tx.$queryRaw`SELECT id FROM vpn_configs WHERE id = ${id}::uuid FOR UPDATE`;
+  const config = await tx.vpnConfig.findUniqueOrThrow({ where: { id } });
+  if (config.status !== "active" || config.revokedAt || config.expiresAt.getTime() <= Date.now()) {
+    throw new Error("Срок действия конфига истёк");
+  }
+  return config;
 }
 
 function mapConfig(row: VpnConfig): VpnConfigRecord {
@@ -519,6 +530,51 @@ export class AppDatabase {
         },
       });
       await tx.clientName.update({ where: { name: clientName }, data: { configId: id } });
+    });
+  }
+
+  async reserveEntryMigration(config: VpnConfigRecord, newServer: string) {
+    return this.prisma.$transaction(async tx => {
+      const current = await lockActiveConfig(tx, config.id);
+      const existing = await tx.entryMigration.findUnique({ where: { configId: config.id } });
+      if (existing && [existing.oldClient, existing.newClient].includes(config.clientName)) return existing;
+      if (existing || current.clientName !== config.clientName || current.serverKey !== config.serverKey) {
+        throw new Error("Откройте карточку конфига заново");
+      }
+      const newClient = "mv" + randomBytes(8).toString("hex");
+      await tx.clientName.create({ data: { name: newClient, configId: config.id } });
+      return tx.entryMigration.create({ data: {
+        configId: config.id, oldServer: current.serverKey, oldClient: current.clientName, newServer, newClient,
+      } });
+    });
+  }
+
+  async issueReservedEntry(configId: string, newClient: string, issue: () => Promise<Buffer>) {
+    return this.prisma.$transaction(async tx => {
+      const current = await lockActiveConfig(tx, configId);
+      const m = await tx.entryMigration.findUnique({ where: { configId } });
+      if (!m || m.newClient !== newClient) throw new Error("Этот переход уже завершён");
+      // The durable reservation survives a process or SSH failure. The helper can return the same file on retry.
+      const file = await issue();
+      const record = current.clientName === m.newClient ? current : await tx.vpnConfig.update({
+        where: { id: configId, serverKey: m.oldServer, clientName: m.oldClient },
+        data: { serverKey: m.newServer, clientName: m.newClient, isLegacy: false },
+      });
+      return { file, config: mapConfig(record) };
+    }, { timeout: 60_000 });
+  }
+
+  async confirmEntryMigration(configId: string, expectedClient: string) {
+    return this.prisma.$transaction(async tx => {
+      const current = await lockActiveConfig(tx, configId);
+      if (current.clientName !== expectedClient) throw new Error("Откройте новый файл в карточке конфига");
+      const m = await tx.entryMigration.findUnique({ where: { configId } });
+      if (!m) return;
+      if (m.newClient !== expectedClient || m.newServer !== current.serverKey) throw new Error("Этот файл уже заменён");
+      await tx.pendingRevocation.create({ data: {
+        configId, clientName: m.oldClient, serverKey: m.oldServer, scheduledAt: new Date(),
+      } });
+      await tx.entryMigration.delete({ where: { configId } });
     });
   }
 

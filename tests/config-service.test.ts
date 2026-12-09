@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ConfigService,
   type ServerResolver,
@@ -27,6 +27,11 @@ function serverTarget(
 }
 
 class FakeVpn implements VpnOperations {
+  async ensureMigrationClient(target: VpnServerTarget, name: string) {
+    if (!this.clients.get(target.key)?.includes(name)) await this.createClient(target, name);
+    return this.downloadClient(target, name);
+  }
+  async activeSessions() { return []; }
   async suspendClient(): Promise<"suspended"> { return "suspended"; }
   async resumeClient(): Promise<"unchanged"> { return "unchanged"; }
   readonly calls: string[] = [];
@@ -96,10 +101,45 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await db.close();
 });
 
 describe("ConfigService", () => {
+  it("reissues on the destination once and waits for a verified user confirmation", async () => {
+    vi.stubEnv("VPN_REISSUE_SERVER_KEY", "new");
+    const user = await db.upsertUser({ telegramId: "entry", firstName: "Test" });
+    const old = await service.issue(user, "2099-01-01T00:00:00Z");
+    expect(old.serverKey).toBe("old");
+    const [stage, retry] = await Promise.all([service.stageEntry(old), service.stageEntry(old)]);
+    expect(stage.config.clientName).toBe(retry.config.clientName);
+    expect(stage.config.serverKey).toBe("new");
+    const again = await new ConfigService(db, vpn, resolver).stageEntry(stage.config);
+    expect(again.file).toEqual(stage.file);
+    expect(await db.listDuePendingRevocations()).toHaveLength(0);
+    await expect(service.finishEntry(stage.config, stage.config.clientName)).rejects.toThrow("Подключитесь");
+    await db.importTrafficEvents("new", [{ eventId: "tested", clientName: stage.config.clientName,
+      connectedAt: 100, disconnectedAt: 120, uploadBytes: 500, downloadBytes: 800 }]);
+    await service.finishEntry(stage.config, stage.config.clientName);
+    await service.finishEntry(stage.config, stage.config.clientName);
+    expect(await db.listDuePendingRevocations()).toMatchObject([{ clientName: old.clientName, serverKey: "old" }]);
+    expect(await db.prisma.entryMigration.count()).toBe(0);
+  });
+
+  it("recovers a failed issue and retires the secondary credential on subscription revocation", async () => {
+    vi.stubEnv("VPN_REISSUE_SERVER_KEY", "new");
+    const user = await db.upsertUser({ telegramId: "entry-retry", firstName: "Test" });
+    const old = await service.issue(user, "2099-01-01T00:00:00Z");
+    vi.spyOn(vpn, "ensureMigrationClient").mockRejectedValueOnce(new Error("SSH timeout"));
+    await expect(service.stageEntry(old)).rejects.toThrow("SSH timeout");
+    expect((await db.getConfig(old.id))?.clientName).toBe(old.clientName);
+    const m = await db.prisma.entryMigration.findUniqueOrThrow({ where: { configId: old.id } });
+    const next = await service.stageEntry(old);
+    expect(next.config.clientName).toBe(m.newClient);
+    await service.revoke(next.config);
+    expect(await db.listDuePendingRevocations(new Date(Date.now() + 60_000))).toMatchObject([{ clientName: old.clientName }]);
+    expect(await db.prisma.entryMigration.count()).toBe(0);
+  });
   it("подставляет relay-порт именно того сервера, где лежит конфиг", async () => {
     resolver.relays.set("new", { host: "198.51.100.10", port: 4443 });
     vpn.enabled.set("old", false);

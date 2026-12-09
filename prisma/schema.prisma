@@ -86,11 +86,24 @@ model VpnConfig {
   legacyClients  LegacyClient[]
   clientNames    ClientName[]
   trafficEvents  TrafficEvent[]
+  entryMigration EntryMigration?
 
   @@unique([serverKey, clientName])
   @@index([userId])
   @@index([status, expiresAt])
   @@map("vpn_configs")
+}
+
+model EntryMigration {
+  configId   String    @id @db.Uuid @map("config_id")
+  oldServer  String    @db.VarChar(32) @map("old_server")
+  oldClient  String    @db.VarChar(64) @map("old_client")
+  newServer  String    @db.VarChar(32) @map("new_server")
+  newClient  String    @unique @db.VarChar(64) @map("new_client")
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3) @map("created_at")
+  config     VpnConfig @relation(fields: [configId], references: [id], onDelete: Cascade)
+
+  @@map("entry_migrations")
 }
 
 model Notification {

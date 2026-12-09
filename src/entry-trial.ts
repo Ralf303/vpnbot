@@ -4,7 +4,7 @@ import type { VpnConfigRecord } from "./domain.js";
 import { formatDate, isExpired } from "./time.js";
 
 export function hasEntryTrial(config: VpnConfigRecord): boolean {
-  return config.id === process.env.VPN_ENTRY_TRIAL_CONFIG_ID &&
+  return !process.env.VPN_REISSUE_SERVER_KEY && config.id === process.env.VPN_ENTRY_TRIAL_CONFIG_ID &&
     config.clientName === process.env.VPN_ENTRY_TRIAL_CLIENT;
 }
 

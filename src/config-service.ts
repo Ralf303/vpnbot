@@ -13,8 +13,11 @@ import type { VpnServerTarget } from "./openvpn.js";
 import type { VpnProfileOptions } from "./config.js";
 import { prepareVpnProfile } from "./vpn-profile.js";
 import { hasEntryTrial } from "./entry-trial.js";
+import type { ActiveTrafficSession } from "./domain.js";
 
 export interface VpnOperations {
+  ensureMigrationClient?(server: VpnServerTarget, clientName: string): Promise<Buffer>;
+  activeSessions?(server: VpnServerTarget): Promise<ActiveTrafficSession[]>;
   createClient(server: VpnServerTarget, clientName: string): Promise<Buffer>;
   downloadClient(server: VpnServerTarget, clientName: string): Promise<Buffer>;
   revokeClient(server: VpnServerTarget, clientName: string): Promise<void>;
@@ -251,12 +254,40 @@ export class ConfigService {
       if (current.status !== "active" || isExpired(current.expiresAt)) {
         throw new Error("Просроченный конфиг нельзя перевыпустить");
       }
+      if (process.env.VPN_REISSUE_SERVER_KEY) throw new Error("Откройте карточку для перехода на новый вход");
       if (hasEntryTrial(current)) throw new Error("Откройте карточку для получения тестового файла");
       const target = await this.requireTarget(current.serverKey);
       return this.recreateOnServer(current, target);
     } finally {
       this.rotationLocks.delete(config.id);
     }
+  }
+
+  async stageEntry(config: VpnConfigRecord) {
+    const key = process.env.VPN_REISSUE_SERVER_KEY;
+    if (!key || !this.vpn.ensureMigrationClient) throw new Error("Новый вход недоступен");
+    const target = await this.requireTarget(key);
+    const m = await this.db.reserveEntryMigration(config, key);
+    if (m.newServer !== key) throw new Error("Изменились настройки входа");
+    return this.db.issueReservedEntry(config.id, m.newClient, async () =>
+      prepareVpnProfile(await this.vpn.ensureMigrationClient!(target, m.newClient), await this.profileOptionsFor(target)));
+  }
+
+  async finishEntry(config: VpnConfigRecord, expectedClient: string) {
+    if (config.serverKey !== process.env.VPN_REISSUE_SERVER_KEY || config.clientName !== expectedClient) {
+      throw new Error("Откройте карточку конфига заново.");
+    }
+    const target = await this.requireTarget(config.serverKey);
+    const completed = await this.db.prisma.trafficEvent.findFirst({
+      where: { serverKey: config.serverKey, clientName: expectedClient }, select: { eventId: true },
+    });
+    if (!completed) {
+      const live = await this.vpn.activeSessions?.(target);
+      if (!live?.some(s => s.clientName === expectedClient)) {
+        throw new Error("Подключитесь новым файлом, откройте сайт и повторите подтверждение. Старый файл ещё работает.");
+      }
+    }
+    await this.db.confirmEntryMigration(config.id, expectedClient);
   }
 
   async moveToServer(
@@ -285,6 +316,7 @@ export class ConfigService {
     config: VpnConfigRecord;
     file: Buffer;
   }> {
+    if (target.key === process.env.VPN_REISSUE_SERVER_KEY) throw new Error("Используйте кнопку «Перевыпустить файл» для перехода на новую Москву.");
     const previous = delayedRevocation
       ? null
       : await this.servers.resolveTarget(config.serverKey);
@@ -406,6 +438,7 @@ export class ConfigService {
     const candidates = await this.servers.usableTargets();
     const available: Array<{ target: VpnServerTarget; clients: number }> = [];
     for (const target of candidates) {
+      if (target.key === process.env.VPN_REISSUE_SERVER_KEY) continue;
       try {
         available.push({
           target,

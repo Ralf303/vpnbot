@@ -14,6 +14,7 @@ import { EgressAdmin, type EmergencyReply } from "./egress-admin.js";
 import { keyboard as vkKeyboard } from "./vk-bot.js";
 import { ConfigService } from "./config-service.js";
 import { hasEntryTrial, readEntryTrial, trialCaption, trialPrompt } from "./entry-trial.js";
+import { entryConfirmation, entryInstructions } from "./entry-migration.js";
 import { AppDatabase } from "./database.js";
 import type {
   LegacyClientRecord,
@@ -636,6 +637,8 @@ export function createBot(
   bot.callbackQuery(/^dl\|(.+)$/, async (ctx) => {
     const config = await ownedConfig(ctx, db, ctx.match[1]!);
     if (!config) return showAlert(ctx, "Конфиг не найден.");
+    if (config.serverKey === process.env.VPN_REISSUE_SERVER_KEY && ctx.chat?.type !== "private")
+      return showAlert(ctx, "Откройте личный чат с ботом.");
     if (isExpired(config.expiresAt) || config.status !== "active")
       return showAlert(ctx, "Срок действия конфига истёк.");
 
@@ -646,6 +649,8 @@ export function createBot(
         new InputFile(file, vpnFileName(config.clientName)),
         {
           caption: `🔐 Конфиг «${config.displayName}». Действует до ${formatDate(config.expiresAt, appConfig.timezone)}.`,
+          ...(config.serverKey === process.env.VPN_REISSUE_SERVER_KEY && await db.prisma.entryMigration.findUnique({ where: { configId: config.id } })
+            ? { reply_markup: new InlineKeyboard().text(entryConfirmation, `ef|${config.id}|${config.clientName}`) } : {}),
         }
       );
     } catch (error) {
@@ -662,11 +667,40 @@ export function createBot(
     }
   });
 
+  async function sendNewEntry(ctx: Context, config: VpnConfigRecord) {
+    if (ctx.chat?.type !== "private") return showAlert(ctx, "Откройте личный чат с ботом.");
+    await ctx.answerCallbackQuery({ text: "Готовлю файл новой Москвы…" });
+    try {
+      const next = await configService.stageEntry(config);
+      await ctx.replyWithDocument(new InputFile(next.file, labeledVpnFileName(config.displayName + " (Москва)", next.config.clientName)), {
+        caption: entryInstructions,
+        reply_markup: new InlineKeyboard().text(entryConfirmation, `ef|${config.id}|${next.config.clientName}`),
+      });
+    } catch (error) {
+      logError(error);
+      await ctx.reply("Файл не отправлен. Нажмите «Перевыпустить файл» ещё раз. Старый файл сохранён.");
+    }
+  }
+
+  bot.callbackQuery(/^ef\|([^|]+)\|(mv[0-9a-f]{16})$/, async ctx => {
+    if (ctx.chat?.type !== "private") return showAlert(ctx, "Откройте личный чат с ботом.");
+    const config = await ownedConfig(ctx, db, ctx.match[1]!);
+    if (!config) return showAlert(ctx, "Конфиг не найден.");
+    await ctx.answerCallbackQuery();
+    try {
+      await configService.finishEntry(config, ctx.match[2]!);
+      await ctx.reply("Переход подтверждён. Старый файл поставлен на отключение. Новый можно скачать в карточке конфига.");
+    } catch {
+      await ctx.reply("Подтверждение не выполнено. Подключитесь последним файлом из карточки, проверьте сайт и повторите.");
+    }
+  });
+
   bot.callbackQuery(/^rt\|(.+)$/, async (ctx) => {
     const config = await ownedConfig(ctx, db, ctx.match[1]!);
     if (!config) return showAlert(ctx, "Конфиг не найден.");
     if (isExpired(config.expiresAt) || config.status !== "active")
       return showAlert(ctx, "Просроченный конфиг нельзя перевыпустить.");
+    if (process.env.VPN_REISSUE_SERVER_KEY) return sendNewEntry(ctx, config);
     await ctx.answerCallbackQuery();
     if (hasEntryTrial(config)) {
       await edit(ctx, trialPrompt, new InlineKeyboard()
@@ -705,6 +739,7 @@ export function createBot(
       return showAlert(ctx, "Файл уже перевыпущен. Откройте конфиг заново.");
     if (isExpired(config.expiresAt) || config.status !== "active")
       return showAlert(ctx, "Просроченный конфиг нельзя перевыпустить.");
+    if (process.env.VPN_REISSUE_SERVER_KEY) return sendNewEntry(ctx, config);
     if (operationLocks.has(config.id)) return showAlert(ctx, "Перевыпуск уже выполняется.");
     operationLocks.add(config.id);
     await ctx.answerCallbackQuery({ text: "Перевыпускаю файл…" });

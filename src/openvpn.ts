@@ -62,6 +62,11 @@ export class OpenVpnGateway {
     return this.execute(server, ["download", clientName]);
   }
 
+  async ensureMigrationClient(server: VpnServerTarget, clientName: string): Promise<Buffer> {
+    if (!/^mv[0-9a-f]{16}$/.test(clientName)) throw new Error("Некорректное имя нового клиента");
+    return this.execute(server, ["ensure", clientName]);
+  }
+
   async revokeClient(server: VpnServerTarget, clientName: string): Promise<void> {
     verifyClientName(clientName);
     await this.execute(server, ["revoke", clientName]);

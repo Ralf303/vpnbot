@@ -254,6 +254,7 @@ export class ServerManager {
   }
 
   private targetFor(record: VpnServerRecord): VpnServerTarget | null {
+    const directEntry = record.key === process.env.VPN_REISSUE_SERVER_KEY;
     return {
       key: record.key,
       name: record.name,
@@ -263,8 +264,8 @@ export class ServerManager {
       privateKey: record.sshPrivateKey,
       hostFingerprint: record.hostFingerprint,
       helperCommand: this.config.helperCommand,
-      proxyUrl: this.sshProxyFor(record.key),
-      ...(this.config.vpnProfile.relay
+      proxyUrl: directEntry ? undefined : this.sshProxyFor(record.key),
+      ...(directEntry ? { relay: { host: record.host, port: 443 } } : this.config.vpnProfile.relay
         ? {
             relay: {
               host: this.config.vpnProfile.relay.host,

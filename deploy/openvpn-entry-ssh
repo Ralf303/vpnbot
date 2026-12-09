@@ -1,0 +1,28 @@
+#!/bin/bash
+set -euo pipefail
+
+prefix='sudo /usr/local/sbin/openvpn-bot-helper '
+[[ "${SSH_ORIGINAL_COMMAND:-}" == "$prefix"* ]] || exit 1
+args=${SSH_ORIGINAL_COMMAND#"$prefix"}
+helper=/usr/local/sbin/openvpn-bot-helper
+pki=/etc/openvpn/server/easy-rsa/pki
+case "$args" in
+  list|stats|active-sessions|traffic-sessions|traffic-ack) exec "$helper" "$args" ;;
+esac
+[[ "$args" =~ ^(ensure|create|revoke|resume|suspend|download)\ (mv[0-9a-f]{16}|[a-z]{12})$ ]] || exit 1
+op=${BASH_REMATCH[1]}
+cn=${BASH_REMATCH[2]}
+exec 8>/run/lock/openvpn-entry-credentials.lock
+flock -w 25 8
+if [[ "$op" == ensure ]]; then
+  [[ "$cn" =~ ^mv[0-9a-f]{16}$ ]] || exit 1
+  if awk -F= -v c="$cn" '$NF==c{found=1} END{exit !found}' "$pki/index.txt"; then
+    exec "$helper" download "$cn"
+  fi
+  exec "$helper" create "$cn"
+fi
+# A subscription can end after reservation and before certificate issuance.
+if [[ "$op" == revoke ]] && ! awk -F= -v c="$cn" '$NF==c{found=1} END{exit !found}' "$pki/index.txt"; then
+  exit 0
+fi
+exec "$helper" "$op" "$cn"

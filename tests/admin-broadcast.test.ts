@@ -11,11 +11,11 @@ function fixture(vkEnabled = true, rejectTelegram = false) {
   const config = loadConfig({ BOT_TOKEN: "test-token", ADMIN_TELEGRAM_ID: "100", DATABASE_URL: "postgresql://localhost/test" });
   const db = {
     upsertUser: vi.fn(async () => ({})), countExtendableConfigs: vi.fn(async () => 3),
-    extendAllActiveConfigs: vi.fn(async () => 3),
     listBroadcastTargets: vi.fn(async (channel: string) => [{ id: channel === "vk" ? "700" : "200", username: "ivan" }]),
   };
   const vk = { sendMessage: vi.fn(async () => 1) };
-  const { bot } = createBot(config, db as unknown as AppDatabase, {} as ConfigService,
+  const configs = { extendAllActiveConfigs: vi.fn(async () => 3) };
+  const { bot } = createBot(config, db as unknown as AppDatabase, configs as unknown as ConfigService,
     {} as TrafficService, {} as ServerManager, vkEnabled ? vk as unknown as VkApiClient : undefined);
   bot.botInfo = { id: 999, is_bot: true, first_name: "Test", username: "test_bot", can_join_groups: false, can_read_all_group_messages: false, supports_inline_queries: false };
   const calls: { method: string; payload: Record<string, any> }[] = [];
@@ -35,7 +35,7 @@ function fixture(vkEnabled = true, rejectTelegram = false) {
   });
   const text = (value: string) => bot.handleUpdate({ update_id: ++updateId,
     message: { message_id: updateId, date: 1, chat: { id: 100, type: "private" }, from, text: value } });
-  return { db, vk, calls, callback, text };
+  return { db, configs, vk, calls, callback, text };
 }
 
 describe("admin flows", () => {
@@ -43,14 +43,14 @@ describe("admin flows", () => {
     const f = fixture();
     await f.callback("ax");
     await f.text("1.5");
-    expect(f.db.extendAllActiveConfigs).not.toHaveBeenCalled();
+    expect(f.configs.extendAllActiveConfigs).not.toHaveBeenCalled();
     await f.text("15");
     expect(f.calls.at(-1)?.payload.reply_markup.inline_keyboard[0][0].callback_data).toBe("axc|15d");
-    expect(f.db.extendAllActiveConfigs).not.toHaveBeenCalled();
+    expect(f.configs.extendAllActiveConfigs).not.toHaveBeenCalled();
     await f.callback("axc|15d", 200);
-    expect(f.db.extendAllActiveConfigs).not.toHaveBeenCalled();
+    expect(f.configs.extendAllActiveConfigs).not.toHaveBeenCalled();
     await f.callback("axc|15d");
-    expect(f.db.extendAllActiveConfigs).toHaveBeenCalledExactlyOnceWith({ days: 15 });
+    expect(f.configs.extendAllActiveConfigs).toHaveBeenCalledExactlyOnceWith({ days: 15 });
   });
 
   it.each(["telegram", "vk", "both"])("sends only to %s after confirmation", async audience => {

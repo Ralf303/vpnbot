@@ -1,0 +1,5 @@
+services:
+  bot:
+    image: vpnbot-entry:${VPN_ENTRY_RELEASE:?}
+    environment:
+      VPN_REISSUE_SERVER_KEY: ${VPN_REISSUE_SERVER_KEY:?}
