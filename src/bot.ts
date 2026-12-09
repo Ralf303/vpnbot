@@ -689,8 +689,8 @@ export function createBot(
     if (!config || !hasEntryTrial(config)) return showAlert(ctx, "Тестовый профиль недоступен.");
     await ctx.answerCallbackQuery();
     try {
-      const file = await readEntryTrial(config);
-      await ctx.replyWithDocument(new InputFile(file, labeledVpnFileName(config.displayName + " (тест)", config.clientName)), { caption: trialCaption });
+      const { file, expiresAt } = await readEntryTrial(config);
+      await ctx.replyWithDocument(new InputFile(file, labeledVpnFileName(config.displayName + " (тест)", config.clientName)), { caption: trialCaption(expiresAt, appConfig.timezone) });
     } catch (error) {
       logError(error);
       await ctx.reply("Тестовый файл получить не удалось. Старый профиль остаётся доступен.");

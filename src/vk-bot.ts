@@ -316,8 +316,8 @@ export class VkBot {
     }
     if (action.a === "entry-trial") {
       try {
-        const file = await readEntryTrial(config);
-        await this.api.sendDocument({ peerId, file, fileName: labeledVpnFileName(config.displayName + " (тест)", config.clientName), message: trialCaption });
+        const { file, expiresAt } = await readEntryTrial(config);
+        await this.api.sendDocument({ peerId, file, fileName: labeledVpnFileName(config.displayName + " (тест)", config.clientName), message: trialCaption(expiresAt, this.timezone) });
       } catch {
         await this.api.sendMessage({ peerId, message: "Тестовый файл недоступен. Старый профиль остаётся доступен." });
       }
