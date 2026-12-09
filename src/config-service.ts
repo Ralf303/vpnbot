@@ -12,6 +12,7 @@ import { hiddenAtFromExpiry, isExpired, isRevocationDue } from "./time.js";
 import type { VpnServerTarget } from "./openvpn.js";
 import type { VpnProfileOptions } from "./config.js";
 import { prepareVpnProfile } from "./vpn-profile.js";
+import { hasEntryTrial } from "./entry-trial.js";
 
 export interface VpnOperations {
   createClient(server: VpnServerTarget, clientName: string): Promise<Buffer>;
@@ -250,6 +251,7 @@ export class ConfigService {
       if (current.status !== "active" || isExpired(current.expiresAt)) {
         throw new Error("Просроченный конфиг нельзя перевыпустить");
       }
+      if (hasEntryTrial(current)) throw new Error("Откройте карточку для получения тестового файла");
       const target = await this.requireTarget(current.serverKey);
       return this.recreateOnServer(current, target);
     } finally {

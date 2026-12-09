@@ -13,6 +13,7 @@ import type { GameProfileService } from "./game-profile-service.js";
 import { EgressAdmin, type EmergencyReply } from "./egress-admin.js";
 import { keyboard as vkKeyboard } from "./vk-bot.js";
 import { ConfigService } from "./config-service.js";
+import { hasEntryTrial, readEntryTrial, trialCaption, trialPrompt } from "./entry-trial.js";
 import { AppDatabase } from "./database.js";
 import type {
   LegacyClientRecord,
@@ -667,6 +668,12 @@ export function createBot(
     if (isExpired(config.expiresAt) || config.status !== "active")
       return showAlert(ctx, "Просроченный конфиг нельзя перевыпустить.");
     await ctx.answerCallbackQuery();
+    if (hasEntryTrial(config)) {
+      await edit(ctx, trialPrompt, new InlineKeyboard()
+        .text("✅ Получить тестовый файл", `trial|${config.id}`).row()
+        .text("Отмена", `uc|${config.id}`));
+      return;
+    }
     await edit(
       ctx,
       `🔄 Перевыпустить файл «${config.displayName}»?\n\nБудет создан новый файл. Старый сертификат будет отозван: прежний файл больше не сможет подключаться. Активное соединение может сохраняться до переподключения. Удалите старый профиль из приложения и импортируйте новый. Название и срок действия сохранятся.`,
@@ -675,6 +682,19 @@ export function createBot(
         .row()
         .text("❌ Отмена", `uc|${config.id}`)
     );
+  });
+
+  bot.callbackQuery(/^trial\|([^|]+)$/, async (ctx) => {
+    const config = await ownedConfig(ctx, db, ctx.match[1]!);
+    if (!config || !hasEntryTrial(config)) return showAlert(ctx, "Тестовый профиль недоступен.");
+    await ctx.answerCallbackQuery();
+    try {
+      const file = await readEntryTrial(config);
+      await ctx.replyWithDocument(new InputFile(file, labeledVpnFileName(config.displayName + " (тест)", config.clientName)), { caption: trialCaption });
+    } catch (error) {
+      logError(error);
+      await ctx.reply("Тестовый файл получить не удалось. Старый профиль остаётся доступен.");
+    }
   });
 
   bot.callbackQuery(/^rtc\|([^|]+)\|([^|]+)$/, async (ctx) => {

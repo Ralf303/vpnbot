@@ -1,0 +1,8 @@
+services:
+  bot:
+    image: vpnbot-entry-trial:${VPN_ENTRY_TRIAL_RELEASE:?}
+    environment:
+      VPN_ENTRY_TRIAL_CONFIG_ID: ${VPN_ENTRY_TRIAL_CONFIG_ID:?}
+      VPN_ENTRY_TRIAL_CLIENT: ${VPN_ENTRY_TRIAL_CLIENT:?}
+    volumes:
+      - /etc/vpnbot-osnova/profile.ovpn:/run/secrets/vpn-entry-trial.ovpn:ro

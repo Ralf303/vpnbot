@@ -1,6 +1,7 @@
 import { consumeVkAccountLinkCode, isVkAccountLinkCode } from "./account-link.js";
 import type { AppDatabase } from "./database.js";
 import type { ConfigService } from "./config-service.js";
+import { hasEntryTrial, readEntryTrial, trialCaption, trialPrompt } from "./entry-trial.js";
 import type { UserRecord, VpnConfigRecord } from "./domain.js";
 import { labeledVpnFileName, vpnFileName } from "./file-name.js";
 import type { ServerManager } from "./server-manager.js";
@@ -313,10 +314,25 @@ export class VkBot {
     if (action.a === "reissue") {
       return this.showReissueServers(config, peerId, conversationMessageId);
     }
+    if (action.a === "entry-trial") {
+      try {
+        const file = await readEntryTrial(config);
+        await this.api.sendDocument({ peerId, file, fileName: labeledVpnFileName(config.displayName + " (тест)", config.clientName), message: trialCaption });
+      } catch {
+        await this.api.sendMessage({ peerId, message: "Тестовый файл недоступен. Старый профиль остаётся доступен." });
+      }
+      return;
+    }
     if (action.a === "rotate") {
       if (config.status !== "active" || isExpired(config.expiresAt)) {
         await this.api.sendMessage({ peerId, message: "Просроченный конфиг нельзя перевыпустить." });
         return;
+      }
+      if (hasEntryTrial(config)) {
+        return this.sendOrEdit({ peerId, conversationMessageId, message: trialPrompt, keyboard: keyboard([
+          [button("Получить тестовый файл", { a: "entry-trial", id: config.id })],
+          [button("Отмена", { a: "cfg", id: config.id })],
+        ]) });
       }
       return this.sendOrEdit({
         peerId,

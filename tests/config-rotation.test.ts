@@ -30,6 +30,19 @@ function fixture() {
 }
 
 describe("same-server file rotation", () => {
+  it("preserves the original certificate if an old confirmation arrives during an entry trial", async () => {
+    const f = fixture();
+    vi.stubEnv("VPN_ENTRY_TRIAL_CONFIG_ID", f.original.id);
+    vi.stubEnv("VPN_ENTRY_TRIAL_CLIENT", f.original.clientName);
+    try {
+      await expect(f.service.rotate(f.original, f.original.clientName)).rejects.toThrow("тестового файла");
+      expect(f.vpn.createClient).not.toHaveBeenCalled();
+      expect(f.vpn.revokeClient).not.toHaveBeenCalled();
+      expect(f.db.replaceClient).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it("keeps the logical config and expiry while revoking the old certificate", async () => {
     const f = fixture();
     const result = await f.service.rotate(f.original, "oldclient");
