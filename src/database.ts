@@ -538,6 +538,9 @@ export class AppDatabase {
       const current = await lockActiveConfig(tx, config.id);
       const existing = await tx.entryMigration.findUnique({ where: { configId: config.id } });
       if (existing && [existing.oldClient, existing.newClient].includes(config.clientName)) return existing;
+      if (!existing && current.serverKey === newServer && current.clientName !== config.clientName) {
+        return { current: mapConfig(current) };
+      }
       if (existing || current.clientName !== config.clientName || current.serverKey !== config.serverKey) {
         throw new Error("Откройте карточку конфига заново");
       }
@@ -553,6 +556,9 @@ export class AppDatabase {
     return this.prisma.$transaction(async tx => {
       const current = await lockActiveConfig(tx, configId);
       const m = await tx.entryMigration.findUnique({ where: { configId } });
+      if (!m && current.clientName === newClient) {
+        return { file: await issue(), config: mapConfig(current), pending: null };
+      }
       if (!m || m.newClient !== newClient) throw new Error("Этот переход уже завершён");
       // The durable reservation survives a process or SSH failure. The helper can return the same file on retry.
       const file = await issue();
@@ -560,22 +566,12 @@ export class AppDatabase {
         where: { id: configId, serverKey: m.oldServer, clientName: m.oldClient },
         data: { serverKey: m.newServer, clientName: m.newClient, isLegacy: false },
       });
-      return { file, config: mapConfig(record) };
-    }, { timeout: 60_000 });
-  }
-
-  async confirmEntryMigration(configId: string, expectedClient: string) {
-    return this.prisma.$transaction(async tx => {
-      const current = await lockActiveConfig(tx, configId);
-      if (current.clientName !== expectedClient) throw new Error("Откройте новый файл в карточке конфига");
-      const m = await tx.entryMigration.findUnique({ where: { configId } });
-      if (!m) return;
-      if (m.newClient !== expectedClient || m.newServer !== current.serverKey) throw new Error("Этот файл уже заменён");
-      await tx.pendingRevocation.create({ data: {
+      const pending = await tx.pendingRevocation.create({ data: {
         configId, clientName: m.oldClient, serverKey: m.oldServer, scheduledAt: new Date(),
       } });
       await tx.entryMigration.delete({ where: { configId } });
-    });
+      return { file, config: mapConfig(record), pending };
+    }, { timeout: 60_000 });
   }
 
   async replaceClientAndScheduleRevocation(
@@ -634,11 +630,11 @@ export class AppDatabase {
   }
 
   async completePendingRevocation(id: number): Promise<void> {
-    await this.prisma.pendingRevocation.delete({ where: { id } });
+    await this.prisma.pendingRevocation.deleteMany({ where: { id } });
   }
 
   async markPendingRevocationFailed(id: number, error: string): Promise<void> {
-    await this.prisma.pendingRevocation.update({
+    await this.prisma.pendingRevocation.updateMany({
       where: { id },
       data: {
         attempts: { increment: 1 },

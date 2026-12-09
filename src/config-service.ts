@@ -268,26 +268,20 @@ export class ConfigService {
     if (!key || !this.vpn.ensureMigrationClient) throw new Error("Новый вход недоступен");
     const target = await this.requireTarget(key);
     const m = await this.db.reserveEntryMigration(config, key);
+    if ("current" in m) return { config: m.current, file: await this.download(m.current) };
     if (m.newServer !== key) throw new Error("Изменились настройки входа");
-    return this.db.issueReservedEntry(config.id, m.newClient, async () =>
+    const { file, config: updated, pending } = await this.db.issueReservedEntry(config.id, m.newClient, async () =>
       prepareVpnProfile(await this.vpn.ensureMigrationClient!(target, m.newClient), await this.profileOptionsFor(target)));
-  }
-
-  async finishEntry(config: VpnConfigRecord, expectedClient: string) {
-    if (config.serverKey !== process.env.VPN_REISSUE_SERVER_KEY || config.clientName !== expectedClient) {
-      throw new Error("Откройте карточку конфига заново.");
-    }
-    const target = await this.requireTarget(config.serverKey);
-    const completed = await this.db.prisma.trafficEvent.findFirst({
-      where: { serverKey: config.serverKey, clientName: expectedClient }, select: { eventId: true },
-    });
-    if (!completed) {
-      const live = await this.vpn.activeSessions?.(target);
-      if (!live?.some(s => s.clientName === expectedClient)) {
-        throw new Error("Подключитесь новым файлом, откройте сайт и повторите подтверждение. Старый файл ещё работает.");
+    if (pending) {
+      try {
+        await this.vpn.revokeClient(await this.requireTarget(pending.serverKey), pending.clientName);
+        await this.db.completePendingRevocation(pending.id);
+      } catch {
+        // The committed revocation stays queued for the background job.
+        console.warn("Отзыв прежнего сертификата будет повторён", pending.id);
       }
     }
-    await this.db.confirmEntryMigration(config.id, expectedClient);
+    return { file, config: updated };
   }
 
   async moveToServer(

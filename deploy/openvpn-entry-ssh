@@ -9,11 +9,15 @@ pki=/etc/openvpn/server/easy-rsa/pki
 case "$args" in
   list|stats|active-sessions|traffic-sessions|traffic-ack) exec "$helper" "$args" ;;
 esac
-[[ "$args" =~ ^(ensure|create|revoke|resume|suspend|download)\ (mv[0-9a-f]{16}|[a-z]{12})$ ]] || exit 1
+[[ "$args" =~ ^(ensure|create|revoke|resume|suspend|download)\ (mv[0-9a-f]{16}|[a-z]{12}|osnova-pilot-zerj)$ ]] || exit 1
 op=${BASH_REMATCH[1]}
 cn=${BASH_REMATCH[2]}
 exec 8>/run/lock/openvpn-entry-credentials.lock
 flock -w 25 8
+if [[ "$cn" == osnova-pilot-zerj ]]; then
+  [[ "$op" != create && "$op" != ensure ]] || exit 1
+  if [[ "$op" == revoke ]]; then touch /etc/openvpn/server/osnova-mobile-retired; fi
+fi
 if [[ "$op" == ensure ]]; then
   [[ "$cn" =~ ^mv[0-9a-f]{16}$ ]] || exit 1
   if awk -F= -v c="$cn" '$NF==c{found=1} END{exit !found}' "$pki/index.txt"; then

@@ -106,7 +106,7 @@ afterEach(async () => {
 });
 
 describe("ConfigService", () => {
-  it("reissues on the destination once and waits for a verified user confirmation", async () => {
+  it("publishes the new file and retires the previous certificate", async () => {
     vi.stubEnv("VPN_REISSUE_SERVER_KEY", "new");
     const user = await db.upsertUser({ telegramId: "entry", firstName: "Test" });
     const old = await service.issue(user, "2099-01-01T00:00:00Z");
@@ -114,15 +114,12 @@ describe("ConfigService", () => {
     const [stage, retry] = await Promise.all([service.stageEntry(old), service.stageEntry(old)]);
     expect(stage.config.clientName).toBe(retry.config.clientName);
     expect(stage.config.serverKey).toBe("new");
-    const again = await new ConfigService(db, vpn, resolver).stageEntry(stage.config);
-    expect(again.file).toEqual(stage.file);
+    expect(await service.download(stage.config)).toEqual(stage.file);
+    expect(vpn.calls).toContain("revoke:old:" + old.clientName);
     expect(await db.listDuePendingRevocations()).toHaveLength(0);
-    await expect(service.finishEntry(stage.config, stage.config.clientName)).rejects.toThrow("Подключитесь");
-    await db.importTrafficEvents("new", [{ eventId: "tested", clientName: stage.config.clientName,
-      connectedAt: 100, disconnectedAt: 120, uploadBytes: 500, downloadBytes: 800 }]);
-    await service.finishEntry(stage.config, stage.config.clientName);
-    await service.finishEntry(stage.config, stage.config.clientName);
-    expect(await db.listDuePendingRevocations()).toMatchObject([{ clientName: old.clientName, serverKey: "old" }]);
+    const again = await service.stageEntry(stage.config);
+    expect(again.config.clientName).not.toBe(stage.config.clientName);
+    expect(vpn.calls).toContain("revoke:new:" + stage.config.clientName);
     expect(await db.prisma.entryMigration.count()).toBe(0);
   });
 
@@ -134,6 +131,7 @@ describe("ConfigService", () => {
     await expect(service.stageEntry(old)).rejects.toThrow("SSH timeout");
     expect((await db.getConfig(old.id))?.clientName).toBe(old.clientName);
     const m = await db.prisma.entryMigration.findUniqueOrThrow({ where: { configId: old.id } });
+    vpn.failRevokeOn = "old";
     const next = await service.stageEntry(old);
     expect(next.config.clientName).toBe(m.newClient);
     await service.revoke(next.config);

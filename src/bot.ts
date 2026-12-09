@@ -14,7 +14,7 @@ import { EgressAdmin, type EmergencyReply } from "./egress-admin.js";
 import { keyboard as vkKeyboard } from "./vk-bot.js";
 import { ConfigService } from "./config-service.js";
 import { hasEntryTrial, readEntryTrial, trialCaption, trialPrompt } from "./entry-trial.js";
-import { entryConfirmation, entryInstructions } from "./entry-migration.js";
+import { entryInstructions } from "./entry-migration.js";
 import { AppDatabase } from "./database.js";
 import type {
   LegacyClientRecord,
@@ -649,8 +649,6 @@ export function createBot(
         new InputFile(file, vpnFileName(config.clientName)),
         {
           caption: `🔐 Конфиг «${config.displayName}». Действует до ${formatDate(config.expiresAt, appConfig.timezone)}.`,
-          ...(config.serverKey === process.env.VPN_REISSUE_SERVER_KEY && await db.prisma.entryMigration.findUnique({ where: { configId: config.id } })
-            ? { reply_markup: new InlineKeyboard().text(entryConfirmation, `ef|${config.id}|${config.clientName}`) } : {}),
         }
       );
     } catch (error) {
@@ -674,11 +672,10 @@ export function createBot(
       const next = await configService.stageEntry(config);
       await ctx.replyWithDocument(new InputFile(next.file, labeledVpnFileName(config.displayName + " (Москва)", next.config.clientName)), {
         caption: entryInstructions,
-        reply_markup: new InlineKeyboard().text(entryConfirmation, `ef|${config.id}|${next.config.clientName}`),
       });
     } catch (error) {
       logError(error);
-      await ctx.reply("Файл не отправлен. Нажмите «Перевыпустить файл» ещё раз. Старый файл сохранён.");
+      await ctx.reply("Не удалось отправить файл. Нажмите «Получить файл» в карточке, чтобы скачать действующий профиль.");
     }
   }
 
@@ -686,13 +683,7 @@ export function createBot(
     if (ctx.chat?.type !== "private") return showAlert(ctx, "Откройте личный чат с ботом.");
     const config = await ownedConfig(ctx, db, ctx.match[1]!);
     if (!config) return showAlert(ctx, "Конфиг не найден.");
-    await ctx.answerCallbackQuery();
-    try {
-      await configService.finishEntry(config, ctx.match[2]!);
-      await ctx.reply("Переход подтверждён. Старый файл поставлен на отключение. Новый можно скачать в карточке конфига.");
-    } catch {
-      await ctx.reply("Подтверждение не выполнено. Подключитесь последним файлом из карточки, проверьте сайт и повторите.");
-    }
+    await ctx.answerCallbackQuery({ text: "Действующий файл доступен в карточке конфига." });
   });
 
   bot.callbackQuery(/^rt\|(.+)$/, async (ctx) => {

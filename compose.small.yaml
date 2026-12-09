@@ -1,0 +1,46 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    mem_limit: 300m
+    command: [postgres, -c, shared_buffers=32MB, -c, effective_cache_size=192MB, -c, work_mem=2MB, -c, maintenance_work_mem=32MB, -c, max_connections=40]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-vpnbot}
+      POSTGRES_USER: ${POSTGRES_USER:-vpnbot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+  bot:
+    image: vpnbot-small:${VPN_ENTRY_RELEASE:?}
+    restart: unless-stopped
+    init: true
+    mem_limit: 320m
+    env_file: .env
+    environment:
+      NODE_OPTIONS: --max-old-space-size=192
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      default:
+        ipv4_address: 172.30.0.10
+    extra_hosts:
+      - "host.docker.internal:172.30.0.1"
+    volumes:
+      - ./secrets/new_vpn_ssh_key:/run/secrets/new_vpn_ssh_key:ro
+      - ./secrets/old_vpn_ssh_key:/run/secrets/old_vpn_ssh_key:ro
+      - ./secrets/bootstrap_key.pub:/run/secrets/bootstrap_key.pub:ro
+      - ./secrets/relay_tunnel_key:/run/secrets/relay_tunnel_key:ro
+      - ./secrets/relay_host_key.pub:/run/secrets/relay_host_key.pub:ro
+      - ./secrets/game_admin_profile:/run/secrets/game_admin_profile:ro
+volumes:
+  postgres_data:
+networks:
+  default:
+    name: vpnbot
+    external: true
