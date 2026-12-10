@@ -190,9 +190,7 @@ export class ConfigService {
       : null;
     const resumed = resumeTarget ? await this.vpn.resumeClient(resumeTarget, config.clientName) : "unchanged";
     if (config.revokedAt || resumed === "revoked") {
-      const target =
-        (await this.servers.resolveTarget(config.serverKey)) ??
-        (await this.selectIssueTarget());
+      const target = await this.selectIssueTarget(config.serverKey);
       const { clientName: newClientName } = await this.createUniqueClient(target);
       try {
         await this.db.replaceClient(
@@ -419,11 +417,17 @@ export class ConfigService {
     };
   }
 
-  private async selectIssueTarget(): Promise<VpnServerTarget> {
+  private async selectIssueTarget(previousServerKey?: ServerKey): Promise<VpnServerTarget> {
+    const entryKey = process.env.VPN_REISSUE_SERVER_KEY;
+    if (entryKey) return this.requireTarget(entryKey);
+    if (previousServerKey) {
+      const previous = await this.servers.resolveTarget(previousServerKey);
+      if (previous) return previous;
+    }
+
     const candidates = await this.servers.usableTargets();
     const available: Array<{ target: VpnServerTarget; clients: number }> = [];
     for (const target of candidates) {
-      if (target.key === process.env.VPN_REISSUE_SERVER_KEY) continue;
       try {
         available.push({
           target,

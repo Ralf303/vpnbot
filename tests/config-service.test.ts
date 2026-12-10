@@ -108,13 +108,51 @@ afterEach(async () => {
 });
 
 describe("ConfigService", () => {
-  it("keeps one replacement and a fixed one-hour deadline across concurrent requests and restarts", async () => {
+  it("выдаёт все новые профили на выбранном входе независимо от загрузки", async () => {
     vi.stubEnv("VPN_REISSUE_SERVER_KEY", "new");
+    vpn.clients.get("new")!.push("existing");
+    resolver.relays.set("new", { host: "198.51.100.42", port: 443 });
+    const user = await db.upsertUser({ telegramId: "entry-issue", firstName: "Test" });
+    const first = await service.issue(user, "2099-01-01T00:00:00Z");
+    const second = await service.issue(user, "2099-01-01T00:00:00Z");
+    expect([first.serverKey, second.serverKey]).toEqual(["new", "new"]);
+    expect((await service.download(first)).toString()).toContain("remote 198.51.100.42 443");
+    expect(vpn.calls.some(call => call.includes(":old"))).toBe(false);
+    expect(await db.prisma.pendingRevocation.count()).toBe(0);
+  });
+
+  it("при недоступном входе не выдаёт файл через другой сервер", async () => {
+    vi.stubEnv("VPN_REISSUE_SERVER_KEY", "missing");
+    const user = await db.upsertUser({ telegramId: "entry-offline", firstName: "Test" });
+    await expect(service.issue(user, "2099-01-01T00:00:00Z")).rejects.toThrow("не подключён");
+    expect(vpn.calls).toEqual([]);
+    expect(await db.prisma.vpnConfig.count()).toBe(0);
+  });
+
+  it("при продлении сохраняет рабочий файл, а замену отозванному создаёт на новом входе", async () => {
+    vpn.enabled.set("new", false);
+    const user = await db.upsertUser({ telegramId: "entry-renew", firstName: "Test" });
+    const old = await service.issue(user, "2099-01-01T00:00:00Z");
+    vpn.enabled.set("new", true);
+    vi.stubEnv("VPN_REISSUE_SERVER_KEY", "new");
+    const renewed = await service.changeExpiry(old, "2099-02-01T00:00:00Z");
+    expect(renewed.clientName).toBe(old.clientName);
+    expect(renewed.serverKey).toBe("old");
+    await db.markExpired(old.id, true);
+    const replacement = await service.changeExpiry(renewed, "2099-03-01T00:00:00Z");
+    expect(replacement.serverKey).toBe("new");
+    expect(replacement.clientName).not.toBe(old.clientName);
+  });
+
+  it("keeps one replacement and a fixed one-hour deadline across concurrent requests and restarts", async () => {
+    vpn.enabled.set("new", false);
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-10T20:45:00Z"));
     const user = await db.upsertUser({ telegramId: "entry", firstName: "Test" });
     const old = await service.issue(user, "2099-01-01T00:00:00Z");
     expect(old.serverKey).toBe("old");
+    vpn.enabled.set("new", true);
+    vi.stubEnv("VPN_REISSUE_SERVER_KEY", "new");
     const ensure = vi.spyOn(vpn, "ensureMigrationClient");
     const [stage, retry] = await Promise.all([service.stageEntry(old), service.stageEntry(old)]);
     expect(stage.config.clientName).toBe(retry.config.clientName);
@@ -144,9 +182,11 @@ describe("ConfigService", () => {
   });
 
   it("recovers a failed issue and retires the secondary credential on subscription revocation", async () => {
-    vi.stubEnv("VPN_REISSUE_SERVER_KEY", "new");
+    vpn.enabled.set("new", false);
     const user = await db.upsertUser({ telegramId: "entry-retry", firstName: "Test" });
     const old = await service.issue(user, "2099-01-01T00:00:00Z");
+    vpn.enabled.set("new", true);
+    vi.stubEnv("VPN_REISSUE_SERVER_KEY", "new");
     vi.spyOn(vpn, "ensureMigrationClient").mockRejectedValueOnce(new Error("SSH timeout"));
     await expect(service.stageEntry(old)).rejects.toThrow("SSH timeout");
     expect((await db.getConfig(old.id))?.clientName).toBe(old.clientName);
