@@ -9,6 +9,7 @@ export async function createCleanDatabase(): Promise<AppDatabase> {
     db.prisma.accountLinkToken.deleteMany(),
     db.prisma.messengerIdentity.deleteMany(),
     db.prisma.entryMigration.deleteMany(),
+    db.prisma.gameMigration.deleteMany(),
     db.prisma.pendingRevocation.deleteMany(),
     db.prisma.trafficEvent.deleteMany(),
     db.prisma.notification.deleteMany(),

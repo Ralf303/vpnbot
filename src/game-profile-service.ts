@@ -1,4 +1,6 @@
 import type { AppConfig } from "./config.js";
+import type { AppDatabase } from "./database.js";
+import type { Prisma } from "./generated/prisma/client.js";
 import type { ServerManager } from "./server-manager.js";
 import { runSshCommand } from "./ssh-run.js";
 
@@ -6,34 +8,100 @@ import { runSshCommand } from "./ssh-run.js";
 export class GameProfileService {
   constructor(
     private readonly config: AppConfig,
-    private readonly servers: ServerManager
+    private readonly servers: ServerManager,
+    private readonly db: AppDatabase
   ) {}
 
   get ready(): boolean {
     return Boolean(this.config.entryServerKey && this.config.gameSshHost);
   }
 
+  get pilot(): boolean {
+    return Boolean(process.env.GAME_NEW_SERVER_KEY) &&
+      ["pilot", "all"].includes(process.env.GAME_MIGRATION_MODE ?? "");
+  }
+
+  get rollout(): boolean {
+    return this.pilot && process.env.GAME_MIGRATION_MODE === "all";
+  }
+
+  private async locked<T>(slot: number, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    return this.db.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(75123, ${slot}::integer)`;
+      return fn(tx);
+    }, { timeout: 100_000 });
+  }
+
+  async deliverMigration(telegramId: string, admin: boolean,
+    send: (profile: Buffer, existing: Date | null | undefined) => Promise<void>): Promise<void> {
+    if (!this.pilot || (admin ? telegramId !== this.config.adminTelegramId : !this.rollout)) {
+      throw new Error("Переход пока недоступен");
+    }
+    const user = await this.db.getUserByTelegramId(telegramId);
+    if (!user || (!admin && !user.gameEnabled)) throw new Error("Нет игрового доступа");
+    const slot = admin ? 0 : user.id;
+    await this.locked(slot, async tx => {
+      if (!admin) {
+        const current = await tx.user.findUniqueOrThrow({ where: { id: slot } });
+        if (!current.gameEnabled || current.telegramId !== telegramId) throw new Error("Доступ изменился");
+      }
+      const migration = await tx.gameMigration.findUnique({ where: { slot } });
+      const file = await this.execute(migration ? "get" : "enable", slot, true);
+      await send(file, migration?.retireAt);
+      if (!migration) {
+        await tx.gameMigration.create({ data: { slot, retireAt: new Date(Date.now() + 3_600_000) } });
+      }
+    });
+  }
+
+  async retireDue(now = new Date()): Promise<void> {
+    const due = await this.db.prisma.gameMigration.findMany({ where: { retireAt: { lte: now } } });
+    for (const { slot } of due) {
+      try {
+        await this.locked(slot, async tx => {
+          const row = await tx.gameMigration.findUnique({ where: { slot } });
+          if (!row?.retireAt || row.retireAt > now) return;
+          await this.execute("disable", slot);
+          if (slot === 0) await this.execute("forget-admin", slot, true);
+          await tx.gameMigration.update({ where: { slot }, data: { retireAt: null } });
+        });
+      } catch {
+        console.warn("Повторим удаление старого игрового профиля", slot);
+      }
+    }
+  }
+
   async enable(userId: number): Promise<Buffer> {
-    return this.execute("enable", userId);
+    if (!this.rollout) return this.execute("enable", userId);
+    return this.locked(userId, async tx => {
+      const file = await this.execute("enable", userId, true);
+      await tx.gameMigration.upsert({ where: { slot: userId }, create: { slot: userId }, update: {} });
+      return file;
+    });
   }
 
   async download(userId: number): Promise<Buffer> {
-    return this.execute("get", userId);
+    const migrated = await this.db.prisma.gameMigration.findUnique({ where: { slot: userId } });
+    return this.execute("get", userId, Boolean(migrated));
   }
 
   async disable(userId: number): Promise<void> {
-    await this.execute("disable", userId);
+    await this.locked(userId, async tx => {
+      const row = await tx.gameMigration.findUnique({ where: { slot: userId } });
+      if (row || this.rollout) await this.execute("disable", userId, true);
+      if (!row || row.retireAt) await this.execute("disable", userId);
+      if (row) await tx.gameMigration.delete({ where: { slot: userId } });
+    });
   }
 
-  private async execute(action: "enable" | "get" | "disable", userId: number): Promise<Buffer> {
-    if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error("Некорректный пользователь");
-    if (!this.config.entryServerKey || !this.config.gameSshHost) {
-      throw new Error("Игровой профиль не настроен");
-    }
-    const target = await this.servers.resolveTarget(this.config.entryServerKey);
+  private async execute(action: "enable" | "get" | "disable" | "forget-admin", userId: number, next = false): Promise<Buffer> {
+    if (!Number.isSafeInteger(userId) || userId < 0) throw new Error("Некорректный пользователь");
+    const key = next ? process.env.GAME_NEW_SERVER_KEY : this.config.entryServerKey;
+    if (!key) throw new Error("Игровой профиль не настроен");
+    const target = await this.servers.resolveTarget(key);
     if (!target) throw new Error("Московский сервер недоступен");
     return runSshCommand({
-      host: this.config.gameSshHost,
+      host: next ? target.host : this.config.gameSshHost ?? target.host,
       port: target.port,
       username: target.username,
       privateKey: target.privateKey,

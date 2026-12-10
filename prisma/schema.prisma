@@ -94,6 +94,14 @@ model VpnConfig {
   @@map("vpn_configs")
 }
 
+model GameMigration {
+  // Slot zero is the original standalone admin profile. Other slots are user IDs.
+  slot     Int       @id
+  retireAt DateTime? @db.Timestamptz(3) @map("retire_at")
+
+  @@map("game_migrations")
+}
+
 model EntryMigration {
   configId   String    @id @db.Uuid @map("config_id")
   oldServer  String    @db.VarChar(32) @map("old_server")

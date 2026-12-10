@@ -895,13 +895,55 @@ export function createBot(
     if (!isAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
     pendingInputs.delete(String(ctx.from.id));
     await ctx.answerCallbackQuery();
-    await showAdminMain(ctx, db, Boolean(appConfig.gameAdminProfilePath));
+    await showAdminMain(ctx, db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot);
+  });
+
+  bot.callbackQuery(["gpm", "gm"], async ctx => {
+    const admin = ctx.callbackQuery.data === "gpm";
+    if (ctx.chat?.type !== "private" || ctx.chat.id !== ctx.from.id || !gameProfiles?.pilot ||
+        (admin ? !isAdmin(ctx, appConfig) : !gameProfiles.rollout)) {
+      return showAlert(ctx, "Переход пока недоступен.");
+    }
+    const user = await db.getUserByTelegramId(String(ctx.from.id));
+    if (!user || (!admin && !user.gameEnabled)) return showAlert(ctx, "Игровой профиль недоступен.");
+    const lock = admin ? "game:admin" : `game:${user.id}`;
+    if (operationLocks.has(lock)) return showAlert(ctx, "Профиль уже готовится.");
+    operationLocks.add(lock);
+    try {
+      await ctx.answerCallbackQuery({ text: "Готовлю игровой профиль…" });
+      await gameProfiles.deliverMigration(String(ctx.from.id), admin, async (file, deadline) => {
+        const timing = deadline === undefined
+          ? "Старый профиль будет работать ещё час после получения файла, затем отключится и будет удалён с сервера."
+          : deadline && deadline.getTime() > Date.now()
+            ? `Старый профиль отключится ${DateTime.fromJSDate(deadline, { zone: "Europe/Moscow" }).toFormat("dd.MM 'в' HH:mm")} МСК.`
+            : "";
+        await ctx.replyWithDocument(new InputFile(file, "game-msk2.conf"), {
+          caption: [
+            "🎮 Игровой профиль WireGuard на новой Москве",
+            "Импортируйте файл как отдельный туннель. Выключите старый VPN, включите game-msk2 и проверьте соединение в игре.",
+            timing,
+            "Повторное нажатие вернёт этот же файл. Никому его не пересылайте.",
+          ].filter(Boolean).join("\n\n"),
+        });
+      });
+    } catch {
+      await ctx.reply("Не удалось завершить выдачу. Нажмите кнопку ещё раз, чтобы получить тот же профиль.");
+    } finally {
+      operationLocks.delete(lock);
+    }
   });
 
   bot.callbackQuery("gp", async (ctx) => {
     if (!isAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
     if (ctx.chat?.type !== "private")
       return showAlert(ctx, "Игровой профиль можно получить только в личном чате с ботом.");
+    if (gameProfiles?.pilot) {
+      await ctx.answerCallbackQuery();
+      await ctx.reply("После получения нового файла старый игровой профиль будет доступен ещё час.", {
+        reply_markup: new InlineKeyboard().text("🎮 Получить новый игровой профиль", "gpm"),
+      });
+      return;
+    }
     const path = appConfig.gameAdminProfilePath;
     if (!path) return showAlert(ctx, "Игровой профиль ещё не настроен.");
     await ctx.answerCallbackQuery({ text: "Подготавливаю игровой профиль…" });
@@ -1177,7 +1219,7 @@ export function createBot(
     pendingInputs.delete(telegramId);
     broadcastDrafts.delete(telegramId);
     await ctx.answerCallbackQuery({ text: "Рассылка отменена." });
-    await showAdminMain(ctx, db, Boolean(appConfig.gameAdminProfilePath));
+    await showAdminMain(ctx, db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot);
   });
 
   bot.callbackQuery(/^bcc(f)?$/, async (ctx) => {
@@ -1738,7 +1780,8 @@ async function showUserConfig(
 async function showAdminMain(
   ctx: Context,
   db: AppDatabase,
-  gameProfileReady = false
+  gameProfileReady = false,
+  gamePilot = false
 ): Promise<void> {
   const stats = await db.stats();
 
@@ -1757,7 +1800,8 @@ async function showAdminMain(
     .row()
     .text("🌍 Аварийное управление", "eg_list")
     .row();
-  if (gameProfileReady) keyboard.text("🎮 Игровой профиль", "gp").row();
+  if (gamePilot) keyboard.text("🎮 Новый игровой профиль", "gpm").row();
+  else if (gameProfileReady) keyboard.text("🎮 Игровой профиль", "gp").row();
   keyboard
     .text("📣 Рассылка", "bc")
     .row()

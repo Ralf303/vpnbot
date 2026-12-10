@@ -6,6 +6,7 @@ import { AppDatabase } from "./database.js";
 import type { UserRecord, VpnConfigRecord } from "./domain.js";
 import { OpenVpnGateway } from "./openvpn.js";
 import type { ConfigService, ServerResolver } from "./config-service.js";
+import type { GameProfileService } from "./game-profile-service.js";
 import { daysUntilExpiry, formatDate, isRevocationDue } from "./time.js";
 import { TrafficService } from "./traffic-service.js";
 
@@ -24,11 +25,18 @@ export class BackgroundJobs {
     private readonly config: AppConfig,
     private readonly traffic: TrafficService,
     private readonly servers: ServerResolver,
-    private readonly configs: Pick<ConfigService, "suspendExpired">
+    private readonly configs: Pick<ConfigService, "suspendExpired">,
+    private readonly gameProfiles?: Pick<GameProfileService, "retireDue">
   ) {}
 
   start(): void {
     this.stopping = false;
+    if (this.gameProfiles) {
+      const retire = () => this.gameProfiles!.retireDue().catch(error =>
+        console.error("Не удалось обработать перенос WireGuard", error));
+      this.tasks.push(cron.schedule("*/10 * * * * *", retire, { noOverlap: true }));
+      void retire();
+    }
     this.tasks.push(
       cron.schedule(
         `0 ${this.config.reminderHour} * * *`,

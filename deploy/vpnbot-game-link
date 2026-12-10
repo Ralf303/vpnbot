@@ -1,0 +1,57 @@
+#!/bin/bash
+set -euo pipefail
+
+# wg-quick runs this after bringing up the dedicated Moscow–Germany link.
+case "${1:-}" in
+  entry)
+    ip route replace blackhole default metric 32767 table 22043
+    ip route replace default dev wg-game-de metric 10 table 22043
+    if ! ip rule show | grep -q 'from 10.220.0.0/24 lookup 22043'; then
+      ip rule add pref 12043 from 10.220.0.0/24 lookup 22043
+    fi
+    nft -f - <<'RULES'
+table inet game_entry
+flush table inet game_entry
+table inet game_entry {
+  chain local {
+    type filter hook input priority -5; policy accept;
+    iifname "wg-game-v2" drop
+    iifname "wg-game-de" ip saddr != 10.243.86.2 drop
+  }
+  chain forward {
+    type filter hook forward priority -5; policy accept;
+    iifname "wg-game-v2" ip saddr != 10.220.0.0/24 drop
+    iifname "wg-game-v2" oifname != "wg-game-de" drop
+    iifname "wg-game-de" oifname != "wg-game-v2" drop
+    oifname "wg-game-v2" ct state != { established, related } drop
+  }
+}
+RULES
+    ;;
+  exit)
+    ip route replace 10.220.0.0/24 dev wg-game-de
+    nft -f - <<'RULES'
+table inet game_exit
+flush table inet game_exit
+table inet game_exit {
+  chain local {
+    type filter hook input priority -5; policy accept;
+    iifname "wg-game-de" ip saddr 10.243.86.1 ip protocol icmp accept
+    iifname "wg-game-de" drop
+  }
+  chain forward {
+    type filter hook forward priority -5; policy accept;
+    iifname "wg-game-de" ip saddr != 10.220.0.0/24 drop
+    iifname "wg-game-de" oifname != "eth0" drop
+    iifname "wg-game-de" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } drop
+    oifname "wg-game-de" ct state != { established, related } drop
+  }
+  chain nat {
+    type nat hook postrouting priority srcnat; policy accept;
+    ip saddr 10.220.0.0/24 oifname "eth0" masquerade
+  }
+}
+RULES
+    ;;
+  *) exit 1 ;;
+esac

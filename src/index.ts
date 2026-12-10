@@ -22,10 +22,10 @@ const serverManager = new ServerManager(db, vpn, config);
 const egress = config.entryServerKey ? new EgressService(db, serverManager, config.entryServerKey) : undefined;
 const configService = new ConfigService(db, vpn, serverManager, config.vpnProfile);
 const trafficService = new TrafficService(db, vpn, serverManager);
-const gameProfiles = new GameProfileService(config, serverManager);
+const gameProfiles = new GameProfileService(config, serverManager, db);
 const vkApi = config.vk ? new VkApiClient(config.vk.token, config.vk.groupId) : undefined;
 const { bot } = createBot(config, db, configService, trafficService, serverManager, vkApi, egress, gameProfiles);
-const jobs = new BackgroundJobs(bot, db, vpn, config, trafficService, serverManager, configService);
+const jobs = new BackgroundJobs(bot, db, vpn, config, trafficService, serverManager, configService, gameProfiles);
 const vkBot = vkApi
   ? new VkBot(
       vkApi,

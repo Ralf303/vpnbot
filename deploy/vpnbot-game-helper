@@ -11,9 +11,11 @@ import sys
 import tempfile
 
 BASE = Path("/var/lib/vpnbot-game")
-CONF = Path("/etc/wireguard/wg-game-ru.conf")
-SERVER_PUB = Path("/etc/wireguard/wg-game-ru.pub")
-INTERFACE = "wg-game-ru"
+ENTRY = Path("/etc/wireguard/wg-game-v2.endpoint")
+NEW_ENTRY = ENTRY.is_file()
+INTERFACE = "wg-game-v2" if NEW_ENTRY else "wg-game-ru"
+CONF = Path(f"/etc/wireguard/{INTERFACE}.conf")
+SERVER_PUB = Path(f"/etc/wireguard/{INTERFACE}.pub")
 TAG = "vpnbot-game-user"
 
 
@@ -48,7 +50,7 @@ def state_path(user_id):
 
 def states():
     for path in BASE.glob("user-*.json"):
-        if re.fullmatch(r"user-[1-9][0-9]*\.json", path.name):
+        if re.fullmatch(r"user-(0|[1-9][0-9]*)\.json", path.name):
             yield json.loads(path.read_text())
 
 
@@ -67,6 +69,9 @@ def remove_block(user_id):
 
 
 def rule_commands(address):
+    if NEW_ENTRY:
+        # The new entry routes its entire WireGuard subnet through a dedicated table.
+        return []
     return [
         ["ip", "rule", "add", "pref", "12002", "from", f"{address}/32", "lookup", "23001"],
         ["iptables", "-w", "-I", "DOCKER-USER", "1", "-i", INTERFACE,
@@ -99,6 +104,8 @@ def add_rules(address):
 
 def remove_rules(address):
     for args in reversed(rule_commands(address)):
+        if address == "10.219.0.2" and TAG in args:
+            args[args.index(TAG)] = "vpnbot-game-ru"
         if not has_rule(args):
             continue
         if args[0] == "ip":
@@ -113,22 +120,48 @@ def remove_rules(address):
         run(*args)
 
 
+def retire_admin():
+    """The original admin peer predates per-user state files."""
+    path = Path("/opt/vpnbot/secrets/game_admin_profile")
+    if not path.exists():
+        return
+    profile = path.read_text()
+    if "Address = 10.219.0.2/32" not in profile:
+        raise ValueError("unexpected admin address")
+    key = re.search(r"^PrivateKey = (\S+)$", profile, re.M)
+    if not key:
+        raise ValueError("missing admin key")
+    public = run("wg", "pubkey", input_text=key[1] + "\n").stdout.strip()
+    text = CONF.read_text()
+    block = rf"^\[Peer\]\nPublicKey = {re.escape(public)}\nAllowedIPs = 10\.219\.0\.2/32\n"
+    updated = re.sub(block, "", text, count=1, flags=re.M)
+    if "AllowedIPs = 10.219.0.2/32" in updated:
+        raise ValueError("admin peer mismatch")
+    updated = "".join(line for line in updated.splitlines(True)
+                      if not (line.startswith(("PostUp =", "PostDown =")) and "10.219.0.2/32" in line))
+    atomic_write(CONF, updated)
+    if active():
+        run("wg", "set", INTERFACE, "peer", public, "remove")
+    remove_rules("10.219.0.2")
+    path.unlink()
+
+
 def main():
     if os.geteuid() != 0 or len(sys.argv) not in (2, 3):
         raise ValueError("invalid invocation")
     action = sys.argv[1]
-    if action not in ("enable", "get", "disable", "restore", "cleanup"):
+    if action not in ("enable", "get", "disable", "restore", "cleanup", "forget-admin"):
         raise ValueError("invalid action")
     if action in ("restore", "cleanup"):
         if len(sys.argv) != 2:
             raise ValueError("unexpected user")
-    elif len(sys.argv) != 3 or not re.fullmatch(r"[1-9][0-9]{0,8}", sys.argv[2]):
+    elif len(sys.argv) != 3 or not re.fullmatch(r"0|[1-9][0-9]{0,8}", sys.argv[2]):
         raise ValueError("invalid user")
     BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (BASE / ".lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if action in ("restore", "cleanup"):
-            if action == "restore":
+            if action == "restore" and not NEW_ENTRY and "AllowedIPs = 10.219.0.2/32" in CONF.read_text():
                 admin_rule = rule_commands("10.219.0.2")[0]
                 if not has_rule(admin_rule):
                     run(*admin_rule)
@@ -139,6 +172,19 @@ def main():
                     remove_rules(state["address"])
             return
         user_id = int(sys.argv[2])
+        if action == "forget-admin":
+            if not NEW_ENTRY or user_id != 0:
+                raise ValueError("invalid admin cleanup")
+            # Keep the Docker bind mount valid after erasing its obsolete content.
+            copy = Path("/opt/vpnbot/app/secrets/game_admin_profile")
+            if copy.is_file() and "Address = 10.219.0.2/32" in copy.read_text():
+                copy.write_bytes(b"")
+            return
+        if not NEW_ENTRY and user_id == 0:
+            if action != "disable":
+                raise ValueError("invalid admin action")
+            retire_admin()
+            return
         path = state_path(user_id)
         if action == "get":
             if not path.exists():
@@ -159,14 +205,18 @@ def main():
             raise RuntimeError("gaming interface is down")
         if path.exists():
             state = json.loads(path.read_text())
+            if f"# vpnbot-game-user {user_id}\n" not in CONF.read_text():
+                atomic_write(CONF, CONF.read_text() + peer_block(user_id, state["address"], state["public_key"]))
             run("wg", "set", INTERFACE, "peer", state["public_key"],
                 "allowed-ips", f'{state["address"]}/32')
             add_rules(state["address"])
             sys.stdout.write(state["profile"])
             return
         occupied = {state["address"] for state in states()}
-        address = next((f"10.219.0.{i}" for i in range(3, 255)
-                        if f"10.219.0.{i}" not in occupied), None)
+        subnet = "10.220.0" if NEW_ENTRY else "10.219.0"
+        endpoint = ENTRY.read_text().strip() if NEW_ENTRY else "77.91.93.234:51823"
+        address = next((f"{subnet}.{i}" for i in range(3, 255)
+                        if f"{subnet}.{i}" not in occupied), None)
         if not address:
             raise RuntimeError("gaming address pool exhausted")
         private_key = run("wg", "genkey").stdout.strip()
@@ -174,7 +224,7 @@ def main():
         server_public = SERVER_PUB.read_text().strip()
         profile = ("[Interface]\n" + f"PrivateKey = {private_key}\nAddress = {address}/32\n"
                    "DNS = 1.1.1.1, 9.9.9.9\nMTU = 1360\n\n[Peer]\n"
-                   f"PublicKey = {server_public}\nEndpoint = 77.91.93.234:51823\n"
+                   f"PublicKey = {server_public}\nEndpoint = {endpoint}\n"
                    "AllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n")
         state = {"address": address, "public_key": public_key, "profile": profile}
         try:
