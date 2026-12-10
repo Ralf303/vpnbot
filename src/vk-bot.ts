@@ -316,7 +316,11 @@ export class VkBot {
       }
       try {
         const next = await this.configService.stageEntry(config);
-        await this.api.sendDocument({ peerId, file: next.file, fileName: labeledVpnFileName(config.displayName + " (Москва)", next.config.clientName), message: entryInstructions });
+        await this.api.sendDocument({
+          peerId, file: next.file,
+          fileName: labeledVpnFileName(config.displayName + " (Москва)", next.config.clientName),
+          message: entryInstructions(next.revokeAt),
+        });
       } catch {
         await this.api.sendMessage({ peerId, message: "Не удалось отправить файл. Нажмите «Получить файл» в карточке, чтобы скачать действующий профиль." });
       }

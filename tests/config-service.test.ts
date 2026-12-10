@@ -5,6 +5,7 @@ import {
   type VpnOperations,
 } from "../src/config-service.js";
 import { AppDatabase } from "../src/database.js";
+import { entryInstructions } from "../src/entry-migration.js";
 import type { VpnServerTarget } from "../src/openvpn.js";
 import { createCleanDatabase } from "./database-fixture.js";
 
@@ -101,25 +102,44 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   await db.close();
 });
 
 describe("ConfigService", () => {
-  it("publishes the new file and retires the previous certificate", async () => {
+  it("keeps one replacement and a fixed one-hour deadline across concurrent requests and restarts", async () => {
     vi.stubEnv("VPN_REISSUE_SERVER_KEY", "new");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-10T20:45:00Z"));
     const user = await db.upsertUser({ telegramId: "entry", firstName: "Test" });
     const old = await service.issue(user, "2099-01-01T00:00:00Z");
     expect(old.serverKey).toBe("old");
+    const ensure = vi.spyOn(vpn, "ensureMigrationClient");
     const [stage, retry] = await Promise.all([service.stageEntry(old), service.stageEntry(old)]);
     expect(stage.config.clientName).toBe(retry.config.clientName);
     expect(stage.config.serverKey).toBe("new");
+    expect(stage.revokeAt.toISOString()).toBe("2026-12-10T21:45:00.000Z");
+    expect(entryInstructions(stage.revokeAt)).toContain("00:45 МСК (11.12)");
+    expect(retry.revokeAt).toEqual(stage.revokeAt);
     expect(await service.download(stage.config)).toEqual(stage.file);
-    expect(vpn.calls).toContain("revoke:old:" + old.clientName);
+    vi.setSystemTime(stage.revokeAt.getTime() - 1);
+    const restarted = new ConfigService(db, vpn, resolver);
+    expect(await restarted.stageEntry(stage.config)).toEqual(stage);
+    expect(await restarted.stageEntry(old)).toEqual(stage);
+    expect(ensure).toHaveBeenCalledTimes(1);
+    expect(vpn.calls.some(call => call.startsWith("revoke:"))).toBe(false);
     expect(await db.listDuePendingRevocations()).toHaveLength(0);
-    const again = await service.stageEntry(stage.config);
+    vi.setSystemTime(stage.revokeAt);
+    expect(await db.listDuePendingRevocations()).toMatchObject([
+      { clientName: old.clientName, serverKey: "old" },
+    ]);
+    const again = await restarted.stageEntry(stage.config);
     expect(again.config.clientName).not.toBe(stage.config.clientName);
-    expect(vpn.calls).toContain("revoke:new:" + stage.config.clientName);
+    expect(again.revokeAt.getTime() - stage.revokeAt.getTime()).toBe(3_600_000);
+    expect(await restarted.stageEntry(again.config)).toEqual(again);
+    expect(ensure).toHaveBeenCalledTimes(2);
+    expect(await db.prisma.pendingRevocation.count()).toBe(2);
     expect(await db.prisma.entryMigration.count()).toBe(0);
   });
 
@@ -131,11 +151,11 @@ describe("ConfigService", () => {
     await expect(service.stageEntry(old)).rejects.toThrow("SSH timeout");
     expect((await db.getConfig(old.id))?.clientName).toBe(old.clientName);
     const m = await db.prisma.entryMigration.findUniqueOrThrow({ where: { configId: old.id } });
-    vpn.failRevokeOn = "old";
     const next = await service.stageEntry(old);
     expect(next.config.clientName).toBe(m.newClient);
+    expect(await db.listDuePendingRevocations()).toHaveLength(0);
     await service.revoke(next.config);
-    expect(await db.listDuePendingRevocations(new Date(Date.now() + 60_000))).toMatchObject([{ clientName: old.clientName }]);
+    expect(await db.listDuePendingRevocations()).toMatchObject([{ clientName: old.clientName }]);
     expect(await db.prisma.entryMigration.count()).toBe(0);
   });
   it("подставляет relay-порт именно того сервера, где лежит конфиг", async () => {

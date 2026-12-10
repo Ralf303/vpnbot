@@ -47,7 +47,7 @@ export class BackgroundJobs {
       })
     );
     this.tasks.push(
-      cron.schedule("* * * * *", () => void this.revokeRecreatedClients(), {
+      cron.schedule("*/10 * * * * *", () => void this.revokeRecreatedClients(), {
         timezone: this.config.timezone,
       })
     );

@@ -268,20 +268,11 @@ export class ConfigService {
     if (!key || !this.vpn.ensureMigrationClient) throw new Error("Новый вход недоступен");
     const target = await this.requireTarget(key);
     const m = await this.db.reserveEntryMigration(config, key);
-    if ("current" in m) return { config: m.current, file: await this.download(m.current) };
+    if ("current" in m) return { config: m.current, file: await this.download(m.current), revokeAt: m.revokeAt };
     if (m.newServer !== key) throw new Error("Изменились настройки входа");
-    const { file, config: updated, pending } = await this.db.issueReservedEntry(config.id, m.newClient, async () =>
+    const { file, config: updated, revokeAt } = await this.db.issueReservedEntry(config.id, m.newClient, async () =>
       prepareVpnProfile(await this.vpn.ensureMigrationClient!(target, m.newClient), await this.profileOptionsFor(target)));
-    if (pending) {
-      try {
-        await this.vpn.revokeClient(await this.requireTarget(pending.serverKey), pending.clientName);
-        await this.db.completePendingRevocation(pending.id);
-      } catch {
-        // The committed revocation stays queued for the background job.
-        console.warn("Отзыв прежнего сертификата будет повторён", pending.id);
-      }
-    }
-    return { file, config: updated };
+    return { file: file ?? await this.download(updated), config: updated, revokeAt };
   }
 
   async moveToServer(

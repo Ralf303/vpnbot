@@ -34,6 +34,17 @@ function mapUser(row: User): UserRecord {
   };
 }
 
+const ENTRY_GRACE_MS = 60 * 60 * 1000;
+
+async function entryDeadline(tx: Prisma.TransactionClient, configId: string) {
+  const pending = await tx.pendingRevocation.findFirst({
+    where: { configId, scheduledAt: { gt: new Date() } },
+    orderBy: { scheduledAt: "desc" },
+    select: { scheduledAt: true },
+  });
+  return pending?.scheduledAt;
+}
+
 async function lockActiveConfig(tx: Prisma.TransactionClient, id: string) {
   await tx.$queryRaw`SELECT id FROM vpn_configs WHERE id = ${id}::uuid FOR UPDATE`;
   const config = await tx.vpnConfig.findUniqueOrThrow({ where: { id } });
@@ -538,8 +549,9 @@ export class AppDatabase {
       const current = await lockActiveConfig(tx, config.id);
       const existing = await tx.entryMigration.findUnique({ where: { configId: config.id } });
       if (existing && [existing.oldClient, existing.newClient].includes(config.clientName)) return existing;
-      if (!existing && current.serverKey === newServer && current.clientName !== config.clientName) {
-        return { current: mapConfig(current) };
+      if (!existing && current.serverKey === newServer) {
+        const revokeAt = await entryDeadline(tx, config.id);
+        if (revokeAt) return { current: mapConfig(current), revokeAt };
       }
       if (existing || current.clientName !== config.clientName || current.serverKey !== config.serverKey) {
         throw new Error("Откройте карточку конфига заново");
@@ -549,7 +561,7 @@ export class AppDatabase {
       return tx.entryMigration.create({ data: {
         configId: config.id, oldServer: current.serverKey, oldClient: current.clientName, newServer, newClient,
       } });
-    });
+    }, { timeout: 60_000 });
   }
 
   async issueReservedEntry(configId: string, newClient: string, issue: () => Promise<Buffer>) {
@@ -557,7 +569,8 @@ export class AppDatabase {
       const current = await lockActiveConfig(tx, configId);
       const m = await tx.entryMigration.findUnique({ where: { configId } });
       if (!m && current.clientName === newClient) {
-        return { file: await issue(), config: mapConfig(current), pending: null };
+        const revokeAt = await entryDeadline(tx, configId);
+        if (revokeAt) return { file: null, config: mapConfig(current), revokeAt };
       }
       if (!m || m.newClient !== newClient) throw new Error("Этот переход уже завершён");
       // The durable reservation survives a process or SSH failure. The helper can return the same file on retry.
@@ -566,11 +579,12 @@ export class AppDatabase {
         where: { id: configId, serverKey: m.oldServer, clientName: m.oldClient },
         data: { serverKey: m.newServer, clientName: m.newClient, isLegacy: false },
       });
-      const pending = await tx.pendingRevocation.create({ data: {
-        configId, clientName: m.oldClient, serverKey: m.oldServer, scheduledAt: new Date(),
+      const revokeAt = new Date(Date.now() + ENTRY_GRACE_MS);
+      await tx.pendingRevocation.create({ data: {
+        configId, clientName: m.oldClient, serverKey: m.oldServer, scheduledAt: revokeAt,
       } });
       await tx.entryMigration.delete({ where: { configId } });
-      return { file, config: mapConfig(record), pending };
+      return { file, config: mapConfig(record), revokeAt };
     }, { timeout: 60_000 });
   }
 
@@ -768,18 +782,23 @@ export class AppDatabase {
   }
 
   async markExpired(id: string, certificateRevoked: boolean): Promise<void> {
-    await this.prisma.vpnConfig.update({
-      where: { id },
-      data: { status: "expired", revokedAt: certificateRevoked ? new Date() : null },
-    });
+    await this.endAccess(id, { status: "expired", revokedAt: certificateRevoked ? new Date() : null });
   }
 
   async markRevoked(id: string): Promise<void> {
     const now = new Date();
-    await this.prisma.vpnConfig.update({
-      where: { id },
-      data: { status: "revoked", revokedAt: now, hiddenAt: now },
-    });
+    await this.endAccess(id, { status: "revoked", revokedAt: now, hiddenAt: now });
+  }
+
+  private async endAccess(id: string, data: Prisma.VpnConfigUpdateInput): Promise<void> {
+    const now = new Date();
+    await this.prisma.$transaction([
+      this.prisma.vpnConfig.update({ where: { id }, data }),
+      this.prisma.pendingRevocation.updateMany({
+        where: { configId: id, scheduledAt: { gt: now } },
+        data: { scheduledAt: now },
+      }),
+    ]);
   }
 
   async notificationWasSent(configId: string, kind: string, localDate: string): Promise<boolean> {

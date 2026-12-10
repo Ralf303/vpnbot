@@ -671,7 +671,7 @@ export function createBot(
     try {
       const next = await configService.stageEntry(config);
       await ctx.replyWithDocument(new InputFile(next.file, labeledVpnFileName(config.displayName + " (Москва)", next.config.clientName)), {
-        caption: entryInstructions,
+        caption: entryInstructions(next.revokeAt),
       });
     } catch (error) {
       logError(error);
