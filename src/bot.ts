@@ -920,14 +920,19 @@ export function createBot(
         await ctx.replyWithDocument(new InputFile(file, "game-msk2.conf"), {
           caption: [
             "🎮 Игровой профиль WireGuard на новой Москве",
-            "Импортируйте файл как отдельный туннель. Выключите старый VPN, включите game-msk2 и проверьте соединение в игре.",
+            "Импортируй файл как отдельный туннель. Выключи старый VPN, включи game-msk2 и проверь соединение в игре.",
             timing,
-            "Повторное нажатие вернёт этот же файл. Никому его не пересылайте.",
+            "Никому не пересылай этот файл.",
           ].filter(Boolean).join("\n\n"),
         });
       });
+      if (!admin) {
+        // Only remove the invitation after both delivery and the timer commit.
+        await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } })
+          .catch(() => console.warn("Не удалось убрать кнопку переноса WireGuard", user.id));
+      }
     } catch {
-      await ctx.reply("Не удалось завершить выдачу. Нажмите кнопку ещё раз, чтобы получить тот же профиль.");
+      await ctx.reply("Не удалось выдать игровой профиль. Попробуй ещё раз чуть позже.");
     } finally {
       operationLocks.delete(lock);
     }

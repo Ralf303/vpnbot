@@ -6,6 +6,9 @@ import { GameProfileService } from "../src/game-profile-service.js";
 import type { ServerManager } from "../src/server-manager.js";
 import { runSshCommand } from "../src/ssh-run.js";
 import { announceGameMigration, gameAudience } from "../src/game-announcement.js";
+import { createBot } from "../src/bot.js";
+import type { ConfigService } from "../src/config-service.js";
+import type { TrafficService } from "../src/traffic-service.js";
 
 vi.mock("../src/ssh-run.js", () => ({ runSshCommand: vi.fn() }));
 const ssh = vi.mocked(runSshCommand);
@@ -49,6 +52,45 @@ it("only invites eligible legacy players after rollout and audience validation",
   expect((await gameAudience(db)).recipients).toEqual([]);
 });
 
+it("keeps the invitation on failed delivery and clears only that message after commit", async () => {
+  vi.stubEnv("GAME_MIGRATION_MODE", "all");
+  const player = await db.upsertUser({ telegramId: "123", firstName: "Player" });
+  await db.setGameEnabled(player.id, true);
+  const { bot } = createBot(config, db, {} as ConfigService, {} as TrafficService, servers, undefined, undefined, game);
+  bot.botInfo = { id: 999, is_bot: true, first_name: "Test", username: "test_bot", can_join_groups: false, can_read_all_group_messages: false, supports_inline_queries: false };
+  const calls: { method: string; payload: any }[] = [];
+  let fail = true;
+  bot.api.config.use(async (_prev, method, payload) => {
+    calls.push({ method, payload });
+    if (method === "sendDocument" && fail) throw new Error("delivery failed");
+    if (method === "editMessageReplyMarkup") {
+      calls.push({ method: "timer", payload: await db.prisma.gameMigration.count() });
+    }
+    return { ok: true, result: true } as any;
+  });
+  const click = (id: number, data = "gm", uid = 123) => bot.handleUpdate({
+    update_id: id, callback_query: { id: String(id), data, chat_instance: "1",
+      from: { id: uid, first_name: "Player", is_bot: false },
+      message: { message_id: 42, date: 1, chat: { id: uid, type: "private" }, text: "test" } },
+  });
+  await click(1);
+  expect(calls.map(c => c.method)).toEqual(["answerCallbackQuery", "sendDocument", "sendMessage"]);
+  expect(await db.prisma.gameMigration.count()).toBe(0);
+  fail = false;
+  calls.length = 0;
+  await click(2);
+  expect(calls.map(c => c.method)).toEqual(["answerCallbackQuery", "sendDocument", "editMessageReplyMarkup", "timer"]);
+  expect(calls[1]?.payload.caption).not.toContain("Повторное нажатие");
+  expect(calls[2]?.payload).toMatchObject({ chat_id: 123, message_id: 42, reply_markup: { inline_keyboard: [] } });
+  expect(calls[3]?.payload).toBe(1);
+  calls.length = 0;
+  await click(3);
+  expect(calls.map(c => c.method)).not.toContain("sendDocument");
+  calls.length = 0;
+  await click(4, "gpm", 100);
+  expect(calls.map(c => c.method)).toEqual(["answerCallbackQuery", "sendDocument"]);
+});
+
 it("starts one hour only after admin delivery and retries cleanup across restarts", async () => {
   const send = vi.fn().mockRejectedValueOnce(new Error("delivery failed")).mockResolvedValue(undefined);
   await expect(game.deliverMigration("100", true, send)).rejects.toThrow("delivery failed");
@@ -86,6 +128,11 @@ it("keeps the pilot private and binds the public button to the entitled user's o
   vi.stubEnv("GAME_MIGRATION_MODE", "all");
   await expect(game.deliverMigration("100", false, send)).rejects.toThrow();
   await Promise.all([game.deliverMigration("123", false, send), game.deliverMigration("123", false, send)]);
+  expect(send).toHaveBeenCalledTimes(1);
+  const original = await db.prisma.gameMigration.findUniqueOrThrow({ where: { slot: user.id } });
+  await new GameProfileService(config, servers, db).deliverMigration("123", false, send);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(await db.prisma.gameMigration.findUnique({ where: { slot: user.id } })).toEqual(original);
   expect(ssh.mock.calls.filter(([opts]) => opts.command.endsWith(" enable " + user.id))).toHaveLength(1);
   await game.download(user.id);
   expect(ssh.mock.calls.at(-1)?.[0].host).toBe("new.test");

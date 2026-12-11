@@ -46,6 +46,9 @@ export class GameProfileService {
         if (!current.gameEnabled || current.telegramId !== telegramId) throw new Error("Доступ изменился");
       }
       const migration = await tx.gameMigration.findUnique({ where: { slot } });
+      // A delayed callback from the announcement must not resend a delivered file.
+      // The regular download menu and the admin panel remain reusable.
+      if (migration && !admin) return;
       const file = await this.execute(migration ? "get" : "enable", slot, true);
       await send(file, migration?.retireAt);
       if (!migration) {
