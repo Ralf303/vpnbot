@@ -19,6 +19,7 @@ class RestoreRulesTest(unittest.TestCase):
                 helper.state_path(slot).write_text('{"public_key":"' + key + '","profile":"secret"}')
             self.assertEqual(helper.activity(), {"1": 123, "3": 0})
 
+    @patch.object(helper, 'NEW_ENTRY', False)
     def test_restore_adds_missing_admin_route_without_changing_user_states(self):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(helper, 'BASE', Path(directory)), \
@@ -32,6 +33,7 @@ class RestoreRulesTest(unittest.TestCase):
         run.assert_called_once_with('ip', 'rule', 'add', 'pref', '12002',
                                     'from', '10.219.0.2/32', 'lookup', '23001')
 
+    @patch.object(helper, 'NEW_ENTRY', False)
     def test_restore_does_not_duplicate_existing_admin_route(self):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(helper, 'BASE', Path(directory)), \
