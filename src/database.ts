@@ -2,7 +2,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { randomBytes } from "node:crypto";
 import type { Prisma } from "./generated/prisma/client.js";
 import { DateTime } from "luxon";
-import { pilotDeadline } from "./entry-migration.js";
+import { campaignId, pilotDeadline } from "./entry-migration.js";
 import type { BroadcastChannel, BroadcastRecipient } from "./broadcast-service.js";
 import type {
   User,
@@ -580,7 +580,11 @@ export class AppDatabase {
         where: { id: configId, serverKey: m.oldServer, clientName: m.oldClient },
         data: { serverKey: m.newServer, clientName: m.newClient, isLegacy: false },
       });
-      const revokeAt = pilotDeadline(current.userId, configId, m.oldServer, m.oldClient, m.newServer)
+      const campaign = await tx.entryCampaign.findFirst({ where: {
+        id: campaignId, source: m.oldServer, target: m.newServer, startedAt: { not: null },
+        canceledAt: null, finishedAt: null,
+      } });
+      const revokeAt = campaign?.until ?? pilotDeadline(current.userId, configId, m.oldServer, m.oldClient, m.newServer)
         ?? new Date(Date.now() + ENTRY_GRACE_MS);
       await tx.pendingRevocation.create({ data: {
         configId, clientName: m.oldClient, serverKey: m.oldServer, scheduledAt: revokeAt,

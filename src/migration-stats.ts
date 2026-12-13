@@ -1,5 +1,6 @@
 import { InlineKeyboard } from "grammy";
 import { DateTime } from "luxon";
+import { campaignId } from "./entry-migration.js";
 import type { AppDatabase } from "./database.js";
 import type { VpnConfigRecord } from "./domain.js";
 import type { GameProfileService } from "./game-profile-service.js";
@@ -37,7 +38,7 @@ export async function migrationSnapshot(db: AppDatabase, traffic: Pick<TrafficSe
     const result = await traffic.activeSessionsForServer(key);
     return result.liveAvailable ? new Set(result.sessions.map(s => s.clientName)) : null;
   });
-  const [accounts, pending, moves, history, oldLive, newLive, oldWG, newWG] = await Promise.all([
+  const [accounts, pending, moves, history, oldLive, newLive, oldWG, newWG, campaign] = await Promise.all([
     db.prisma.user.findMany({
       select: {
         id: true, username: true, firstName: true, telegramId: true, gameEnabled: true,
@@ -56,6 +57,8 @@ export async function migrationSnapshot(db: AppDatabase, traffic: Pick<TrafficSe
       _max: { disconnectedAt: true } }),
     sessions(oldKey), sessions(newKey),
     game ? live(() => game.activity(false)) : null, game ? live(() => game.activity(true)) : null,
+    db.prisma.entryCampaign.findUnique({ where: { id: campaignId }, include: {
+      invites: { select: { state: true, userId: true } } } }),
   ]);
   const previous = new Map(history.map(e => [e.clientName, e._max.disconnectedAt]));
   const people = accounts.filter(u => u.gameEnabled || u.configs.length).map(u => {
@@ -75,10 +78,10 @@ export async function migrationSnapshot(db: AppDatabase, traffic: Pick<TrafficSe
       game: u.gameEnabled ? { modern: !!move, retire: move?.retireAt,
         old: oldWG?.get(u.id), next: newWG?.get(u.id) } : null };
   });
-  return { people, at: Date.now(), oldLive, newLive, oldWG, newWG, pending };
+  return { people, at: Date.now(), oldLive, newLive, oldWG, newWG, pending, campaign };
 }
 
-type Snapshot = Awaited<ReturnType<typeof migrationSnapshot>>;
+export type Snapshot = Awaited<ReturnType<typeof migrationSnapshot>>;
 const sections = { old: "Остались старые файлы", new: "Есть новые файлы", live: "Онлайн на старой Москве",
   sent: "Подтверждена отправка", used: "Подключались к новой Москве",
   check: "Есть новые файлы без входа", game: "Игровые профили" };
@@ -87,6 +90,22 @@ const stamp = (d: Date | number) => DateTime.fromMillis(+d, { zone: "Europe/Mosc
 const progress = (n: number, total: number) => n + " из " + total;
 const recent = (at: number, time?: number) => !!time && time >= at - 180000;
 const PAGE = 7;
+const escape = (v: string) => v.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+function bar(n: number, total: number) {
+  const pct = total ? Math.round(n * 100 / total) : 0;
+  const fill = Math.round(pct / 10);
+  return "<code>" + "▰".repeat(fill) + "▱".repeat(10-fill) + "</code>  <b>" + pct + "%</b>";
+}
+
+export function mailingStatus(s: Snapshot) {
+  const c = s.campaign;
+  if (!c) return "Не запланирована";
+  if (c.canceledAt) return "Отменена";
+  if (!c.startedAt) return "Старт " + stamp(c.sendAt) + " МСК";
+  const sent = c.invites.filter(r => r.state === "sent").length;
+  const issues = c.invites.filter(r => ["unknown", "failed"].includes(r.state)).length;
+  return "Отправлено " + progress(sent, c.invites.length) + (issues ? " · проверить " + issues : "");
+}
 
 export function migrationView(s: Snapshot, route: string) {
   const keyboard = new InlineKeyboard();
@@ -103,45 +122,51 @@ export function migrationView(s: Snapshot, route: string) {
     check: rows.filter(u => u.files.some(f => f.modern && !f.connected)),
     game: rows.filter(u => u.game).sort((a,b) => Number(a.game!.modern) - Number(b.game!.modern)),
   };
-  const lines = ["🚚 Переезд в новую Москву", stamp(s.at) + " МСК"];
+  const lines = ["<b>Москва  ·  Переезд VPN</b>","<i>Обновлено " + stamp(s.at) + " МСК</i>"];
   const [_, tab, pageText, person] = route.split("|");
   const section = tab as Section;
   if (!Object.hasOwn(sections, section)) {
     const overlap = counts.new.filter(u => u.files.some(f => !f.modern)).length;
     const liveCount = (available: unknown, count: number) => available ? String(count) : "нет данных";
-    lines.push("", "🔐 OpenVPN · действующие профили",
-      "На новой Москве — " + progress(fresh.length, all.length),
+    const c = s.campaign;
+    lines.push("", "📨 <b>Рассылка</b>  ·  " + mailingStatus(s));
+    if (c && !c.canceledAt) lines.push((c.finishedAt ? "Переезд завершён" : "Отключение старых файлов") +
+      "  ·  <b>" + stamp(c.finishedAt ?? c.until) + " МСК</b>");
+    lines.push("", "🔐 <b>OpenVPN</b>  ·  " + progress(fresh.length, all.length),
+      bar(fresh.length, all.length),
       "Осталось перенести — " + old.length + " · пользователей " + counts.old.length,
-      "Есть файлы на обеих площадках — " + overlap + " чел.",
-      "Отправка нового файла подтверждена — " + progress(fresh.filter(f => f.delivered).length, fresh.length),
-      "Подключались по новому файлу — " + progress(fresh.filter(f => f.connected).length, fresh.length),
-      "Сейчас онлайн · профили",
+      "На обоих серверах — " + overlap + " чел.",
+      "Отправка подтверждена — " + progress(fresh.filter(f => f.delivered).length, fresh.length),
+      "Подключались — " + progress(fresh.filter(f => f.connected).length, fresh.length),
+      "<blockquote>🟢 Онлайн сейчас",
       "Старая — " + liveCount(s.oldLive, all.filter(f => f.oldOnline).length) +
-      "   Новая — " + liveCount(s.newLive, fresh.filter(f => f.online).length),
+      "   Новая — " + liveCount(s.newLive, fresh.filter(f => f.online).length) + "</blockquote>",
       "Ждут отключения на старой — " + s.pending.length,
-      "", "🎮 WireGuard · без отдельного профиля админа",
-      "На новой Москве — " + progress(games.filter(g => g.modern).length, games.length) +
-      " · осталось " + games.filter(g => !g.modern).length,
-      "Связь за 3 мин · старая — " + liveCount(s.oldWG, games.filter(g => recent(s.at,g.old)).length) +
-      "   новая — " + liveCount(s.newWG, games.filter(g => recent(s.at,g.next)).length),
+      "", "🎮 <b>WireGuard</b>  ·  " + progress(games.filter(g => g.modern).length, games.length),
+      bar(games.filter(g => g.modern).length, games.length),
+      "<blockquote>🎧 На связи за 3 минуты",
+      "Старая — " + liveCount(s.oldWG, games.filter(g => recent(s.at,g.old)).length) +
+      "   Новая — " + liveCount(s.newWG, games.filter(g => recent(s.at,g.next)).length) + "</blockquote>",
       "Ждут отключения на старой — " + games.filter(g => g.retire).length,
-      "", "Отправки OpenVPN учитываются с 13.12.2026. Старые выдачи могли не попасть в журнал.",
-      "На кнопках — число людей. Один человек может быть в нескольких списках.");
-    for (const key of Object.keys(sections) as Section[]) {
-      if (key === "live" && !s.oldLive) continue;
-      keyboard.text(sections[key] + " · " + counts[key].length, "ms|" + key + "|0").row();
-    }
+      "", "<i>На кнопках — люди. Отправки учтены с 13.12. Игровой профиль админа исключён.</i>");
+    const key = (k: Section, label: string) => keyboard.text(label + " · " + counts[k].length, "ms|" + k + "|0");
+    key("old", "⏳ Остались"); key("new", "📁 Новые"); keyboard.row();
+    key("sent", "📬 Выдано"); key("used", "✅ Входили"); keyboard.row();
+    key("check", "🔎 Без входа"); key("game", "🎮 Игровые"); keyboard.row();
+    if (s.oldLive) key("live", "🟢 Онлайн на старой Москве").row();
+    if (c && !c.canceledAt && !c.startedAt && +c.sendAt > s.at)
+      keyboard.text("Отменить рассылку…", "campaign_cancel").row();
   } else {
     const users = counts[section];
     const page = Math.min(Number(pageText) || 0, Math.max(Math.ceil(users.length/PAGE)-1,0));
     const list = "ms|" + section + "|" + page;
     const u = person ? rows.find(v => v.id === Number(person)) : null;
     if (u) {
-      lines.push("", u.label);
+      lines.push("", "<b>" + escape(u.label) + "</b>");
       for (const f of u.files) {
         const status = f.online ? "онлайн" : f.last ? "был вход " + stamp(f.last) :
           s.newLive ? "вход не отмечен" : "онлайн неизвестен";
-        lines.push("• " + f.name.replace(/\s+/g," ").slice(0,45) + " · " + (f.modern ?
+        lines.push((f.modern ? "🟢 " : "🟠 ") + "<b>" + escape(f.name.replace(/\s+/g," ").slice(0,45)) + "</b> · " + (f.modern ?
           "новая · " + (f.delivered ? "отправлен" : "нет данных об отправке") + " · " + status :
           "старая · " + (f.oldOnline === null ? "нет данных" : f.oldOnline ? "онлайн" : "офлайн")));
         for (const p of f.overlaps) lines.push("  Старый до " + stamp(p.scheduledAt) + (f.oldOnline ? " · онлайн" : ""));
@@ -156,7 +181,8 @@ export function migrationView(s: Snapshot, route: string) {
       }
       keyboard.text("👤 Карточка пользователя", "au|" + u.id).row().text("⬅️ К списку",list).row();
     } else {
-      lines.push("", sections[section] + " · " + users.length + " чел.");
+      lines.push("", "<b>" + sections[section] + "</b> · " + users.length + " чел.",
+        "Страница " + (page + 1) + " из " + Math.max(1,Math.ceil(users.length/PAGE)));
       if (section !== "game") lines.push("На кнопках — действующие профили. Нажми на имя для подробностей.");
       for (const u of users.slice(page*PAGE,(page+1)*PAGE)) {
         const n = u.files.filter(f => f.modern).length;

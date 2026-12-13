@@ -4,6 +4,7 @@ import { ConfigService } from "./config-service.js";
 import { AppDatabase } from "./database.js";
 import { createBot } from "./bot.js";
 import { BackgroundJobs } from "./jobs.js";
+import { EntryCampaignJob } from "./entry-campaign.js";
 import { OpenVpnGateway } from "./openvpn.js";
 import { ServerManager } from "./server-manager.js";
 import { TrafficService } from "./traffic-service.js";
@@ -25,7 +26,8 @@ const trafficService = new TrafficService(db, vpn, serverManager);
 const gameProfiles = new GameProfileService(config, serverManager, db);
 const vkApi = config.vk ? new VkApiClient(config.vk.token, config.vk.groupId) : undefined;
 const { bot } = createBot(config, db, configService, trafficService, serverManager, vkApi, egress, gameProfiles);
-const jobs = new BackgroundJobs(bot, db, vpn, config, trafficService, serverManager, configService, gameProfiles);
+const jobs = new BackgroundJobs(bot, db, vpn, config, trafficService, serverManager, configService, gameProfiles,
+  new EntryCampaignJob(db, bot, config, configService));
 const vkBot = vkApi
   ? new VkBot(
       vkApi,

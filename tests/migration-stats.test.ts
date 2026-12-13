@@ -48,12 +48,13 @@ it("distinguishes delivery, current traffic and history per generation, and old 
   await db.prisma.gameMigration.createMany({data:[{slot:userId},{slot:0}]});
   const snapshot = await migrationSnapshot(db,traffic,game,"old","new");
   const summary = migrationView(snapshot,"ms").text;
-  expect(summary).toContain("На новой Москве — 3 из 4");
+  expect(summary).toContain("<b>OpenVPN</b>  ·  3 из 4");
+  expect(summary).toContain("<b>75%</b>");
   expect(summary).toContain("Осталось перенести — 1 · пользователей 1");
   expect(summary).toContain("подтверждена — 1 из 3");
-  expect(summary).toContain("Подключались по новому файлу — 2 из 3");
+  expect(summary).toContain("Подключались — 2 из 3");
   expect(summary).toContain("Старая — 2   Новая — 1");
-  expect(summary).toContain("На новой Москве — 1 из 1");
+  expect(summary).toContain("<b>WireGuard</b>  ·  1 из 1");
   expect(migrationView(snapshot,"ms|check|0|" + userId).text).toContain("Старый до");
   expect(snapshot.people[0]?.files.find(f=>f.name==="unknown")?.delivered).toBe(false);
   expect(await db.prisma.notification.count()).toBe(2);

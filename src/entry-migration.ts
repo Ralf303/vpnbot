@@ -1,7 +1,8 @@
 import { DateTime } from "luxon";
 import { z } from "zod";
 
-const pilotSchema = z.object({
+export const campaignId = "openvpn-moscow-2026";
+export const pilotSchema = z.object({
   telegramId: z.string().regex(/^\d+$/),
   userId: z.number().int().positive(),
   token: z.string().regex(/^[a-f0-9]{24}$/),

@@ -7,7 +7,8 @@ export async function runTelegramWithRetry(bot: Bot, signal: AbortSignal,
     try {
       await bot.api.setMyCommands([{ command: "start", description: "Открыть главное меню" }]);
       if (signal.aborted) break;
-      await bot.start({ allowed_updates: ["message", "callback_query"] });
+      // grammy 1.45 predates widget_query. Its raw API forwards new Bot API methods.
+      await bot.start({ allowed_updates: ["message", "callback_query", "widget_query" as never] });
     } catch {
       if (!signal.aborted) console.warn("Telegram недоступен; повтор подключения через 5 секунд. VK продолжает работать.");
     }

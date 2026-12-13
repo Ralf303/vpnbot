@@ -26,11 +26,17 @@ export class BackgroundJobs {
     private readonly traffic: TrafficService,
     private readonly servers: ServerResolver,
     private readonly configs: Pick<ConfigService, "suspendExpired">,
-    private readonly gameProfiles?: Pick<GameProfileService, "retireDue">
+    private readonly gameProfiles?: Pick<GameProfileService, "retireDue">,
+    private readonly campaign?: {run(): Promise<void>}
   ) {}
 
   start(): void {
     this.stopping = false;
+    if (this.campaign) {
+      const tick = () => this.campaign!.run().catch(() => console.error("Сбой обработки рассылки о переезде"));
+      this.tasks.push(cron.schedule("*/10 * * * * *", tick, { noOverlap: true }));
+      void tick();
+    }
     if (this.gameProfiles) {
       const retire = () => this.gameProfiles!.retireDue().catch(error =>
         console.error("Не удалось обработать перенос WireGuard", error));

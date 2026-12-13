@@ -16,6 +16,8 @@ import { ConfigService } from "./config-service.js";
 import { hasEntryTrial, readEntryTrial, trialCaption, trialPrompt } from "./entry-trial.js";
 import { entryInstructions } from "./entry-migration.js";
 import { registerEntryPilot } from "./entry-pilot.js";
+import { cancelEntry } from "./entry-campaign.js";
+import { registerWidget, widgetData } from "./admin-widget.js";
 import { migrationSnapshot, migrationView, recordDelivery } from "./migration-stats.js";
 import { AppDatabase } from "./database.js";
 import type {
@@ -93,6 +95,22 @@ export function createBot(
   >();
   let broadcastRunning = false;
   const allFilesLocks = new Set<string>();
+  const adminId = appConfig.adminTelegramId;
+  const getSnapshot = () => migrationSnapshot(db, trafficService, gameProfiles,
+    appConfig.entryServerKey!, process.env.VPN_REISSUE_SERVER_KEY!);
+  registerWidget(bot, adminId, () => widgetData(db, getSnapshot()), async action => {
+    if (action === "menu") {
+      const {text,keyboard} = await adminMenu(db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot);
+      await bot.api.sendMessage(adminId, text, { reply_markup:keyboard, protect_content:true });
+    } else if (action === "search") {
+      pendingInputs.set(adminId,{kind:"search"});
+      await bot.api.sendMessage(adminId, "🔎 Пришли username или Telegram ID пользователя.", {
+        reply_markup:new InlineKeyboard().text("Отмена","a"), protect_content:true });
+    } else {
+      const view = migrationView(await getSnapshot(), action === "left" ? "ms|old|0" : "ms");
+      await bot.api.sendMessage(adminId, view.text, { reply_markup:view.keyboard, parse_mode:"HTML", protect_content:true });
+    }
+  }, () => pendingInputs.delete(adminId));
   const emergency = egress ? new EgressAdmin(egress) : undefined;
   const emergencyReply = (ctx: Context): EmergencyReply => async (text, rows) => {
     const keys = new InlineKeyboard();
@@ -978,6 +996,19 @@ export function createBot(
 
   let snapshot: ReturnType<typeof migrationSnapshot> | undefined;
   let captured = 0;
+  bot.callbackQuery(["campaign_cancel","campaign_stop"], async ctx => {
+    if (!isAdmin(ctx,appConfig) || ctx.chat?.type!=="private" || ctx.chat.id!==ctx.from.id) return;
+    await ctx.answerCallbackQuery();
+    if (ctx.callbackQuery.data==="campaign_cancel") {
+      await edit(ctx,"Отменить запланированную рассылку OpenVPN? Это также отменит автоматический перенос по этой рассылке.",
+        new InlineKeyboard().text("Оставить расписание","ms").row().text("Да, отменить","campaign_stop"));
+    } else {
+      const result = await cancelEntry(db);
+      snapshot = undefined;
+      await edit(ctx,result.count ? "Рассылка отменена." : "Отменить уже нельзя. Проверь статус рассылки.",
+        new InlineKeyboard().text("📊 Сводка","ms"));
+    }
+  });
   bot.callbackQuery(/^(refresh\|)?(ms(?:\|(?:old|new|live|sent|used|check|game)\|\d{1,5}(?:\|\d{1,10})?)?)$/, async ctx => {
     if (!isAdmin(ctx, appConfig) || ctx.chat?.type !== "private" || ctx.chat.id !== ctx.from.id)
       return showAlert(ctx, "Статистика доступна администратору в личном чате.");
@@ -990,7 +1021,7 @@ export function createBot(
         snapshot = migrationSnapshot(db, trafficService, gameProfiles, oldKey, newKey);
       }
       const view = migrationView(await snapshot, ctx.match[2]!);
-      await edit(ctx, view.text, view.keyboard);
+      await edit(ctx, view.text, view.keyboard, undefined, true);
     } catch (error) {
       snapshot = undefined;
       logError(error);
@@ -1821,6 +1852,11 @@ async function showAdminMain(
   gameProfileReady = false,
   gamePilot = false
 ): Promise<void> {
+  const {text,keyboard} = await adminMenu(db,gameProfileReady,gamePilot);
+  await edit(ctx, text, keyboard);
+}
+
+async function adminMenu(db:AppDatabase, gameProfileReady=false, gamePilot=false) {
   const stats = await db.stats();
 
   const text = [
@@ -1850,7 +1886,7 @@ async function showAdminMain(
     .text("🚚 Статистика переезда", "ms")
     .row()
     .text("🏠 Главное меню", "m");
-  await edit(ctx, text, keyboard);
+  return {text,keyboard};
 }
 
 async function showTrafficStats(
@@ -2447,11 +2483,13 @@ async function edit(
   ctx: Context,
   text: string,
   keyboard: InlineKeyboard,
-  entities?: MessageEntity[]
+  entities?: MessageEntity[],
+  html = false
 ): Promise<void> {
   try {
     await ctx.editMessageText(text, {
       reply_markup: keyboard,
+      ...(html ? { parse_mode: "HTML" as const } : {}),
       ...(entities ? { entities } : {}),
     });
   } catch (error) {
@@ -2459,6 +2497,7 @@ async function edit(
     if (!message.includes("message is not modified"))
       await ctx.reply(text, {
         reply_markup: keyboard,
+        ...(html ? { parse_mode: "HTML" as const } : {}),
         ...(entities ? { entities } : {}),
       });
   }

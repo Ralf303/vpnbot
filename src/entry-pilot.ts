@@ -3,7 +3,7 @@ import { DateTime } from "luxon";
 import type { AppConfig } from "./config.js";
 import type { AppDatabase } from "./database.js";
 import type { ConfigService } from "./config-service.js";
-import { entryPilot, type EntryPilot } from "./entry-migration.js";
+import { entryPilot, pilotSchema, campaignId, type EntryPilot } from "./entry-migration.js";
 import { labeledVpnFileName } from "./file-name.js";
 import { recordDelivery } from "./migration-stats.js";
 import { formatDate, isExpired } from "./time.js";
@@ -81,10 +81,21 @@ export async function deliverEntryBatch(db: AppDatabase, service: EntryService, 
 export function registerEntryPilot(bot: Bot, config: AppConfig, db: AppDatabase, service: EntryService,
   locks: Set<string>) {
   bot.callbackQuery(/^ep\|([a-f0-9]{24})$/, async ctx => {
-    const batch = entryPilot();
     const id = String(ctx.from.id);
-    if (!batch || ctx.chat?.type !== "private" || ctx.chat.id !== ctx.from.id ||
-        id !== config.adminTelegramId || id !== batch.telegramId || batch.token !== ctx.match[1] ||
+    if (ctx.chat?.type !== "private" || ctx.chat.id !== ctx.from.id)
+      return ctx.answerCallbackQuery({text:"Переход недоступен.",show_alert:true});
+    const token = ctx.match[1]!;
+    let batch = id === config.adminTelegramId ? entryPilot() : undefined;
+    if (batch?.token !== token) {
+      const invite = await db.prisma.entryInvite.findUnique({ where: { token }, include: { campaign: true } });
+      if (!invite || invite.campaignId !== campaignId || !invite.campaign.startedAt || invite.campaign.canceledAt ||
+          invite.telegramId !== id || !["sent","sending","unknown"].includes(invite.state) ||
+          (invite.messageId && invite.messageId !== ctx.callbackQuery.message?.message_id))
+        return ctx.answerCallbackQuery({text:"Переход недоступен.",show_alert:true});
+      batch = pilotSchema.parse({ ...invite, source: invite.campaign.source, target: invite.campaign.target,
+        until: invite.campaign.until.toISOString() });
+    }
+    if (!batch || id !== batch.telegramId || batch.token !== token ||
         batch.source !== config.entryServerKey || batch.target !== process.env.VPN_REISSUE_SERVER_KEY ||
         (await db.getUserByTelegramId(id))?.id !== batch.userId) {
       return ctx.answerCallbackQuery({text:"Переход недоступен.",show_alert:true});
@@ -108,7 +119,7 @@ export function registerEntryPilot(bot: Bot, config: AppConfig, db: AppDatabase,
         await ctx.reply("Отправлено " + result.done + " из " + batch.files.length +
           ". Нажми кнопку ещё раз, чтобы получить оставшиеся файлы.");
       }
-    })().catch(() => console.warn("Не удалось завершить тест переезда", batch.userId))
+    })().catch(() => console.warn("Не удалось завершить переезд", batch.userId))
       .finally(() => locks.delete(id));
   });
 }

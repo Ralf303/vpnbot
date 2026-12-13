@@ -8,6 +8,36 @@ datasource db {
   provider = "postgresql"
 }
 
+model EntryCampaign {
+  id         String    @id
+  source     String
+  target     String
+  sendAt     DateTime  @db.Timestamptz(3)
+  until      DateTime  @db.Timestamptz(3)
+  startedAt  DateTime? @db.Timestamptz(3)
+  canceledAt DateTime? @db.Timestamptz(3)
+  reportedAt DateTime? @db.Timestamptz(3)
+  finishedAt DateTime? @db.Timestamptz(3)
+  invites    EntryInvite[]
+  @@map("entry_campaigns")
+}
+
+model EntryInvite {
+  token      String   @id
+  campaignId String
+  userId     Int
+  telegramId String
+  files      Json
+  state      String   @default("queued")
+  attempts   Int      @default(0)
+  nextAt     DateTime @db.Timestamptz(3)
+  messageId  Int?
+  campaign   EntryCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  @@unique([campaignId, userId])
+  @@unique([campaignId, telegramId])
+  @@map("entry_invites")
+}
+
 enum ConfigStatus {
   active
   expired
