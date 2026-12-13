@@ -5,7 +5,11 @@ import {
   type VpnOperations,
 } from "../src/config-service.js";
 import { AppDatabase } from "../src/database.js";
-import { entryInstructions } from "../src/entry-migration.js";
+import { entryInstructions, entryPilot } from "../src/entry-migration.js";
+import { deliverEntryBatch, entryInvitation, registerEntryPilot } from "../src/entry-pilot.js";
+import { Bot } from "grammy";
+import { loadConfig } from "../src/config.js";
+import { createBot } from "../src/bot.js";
 import type { VpnServerTarget } from "../src/openvpn.js";
 import { createCleanDatabase } from "./database-fixture.js";
 
@@ -108,6 +112,102 @@ afterEach(async () => {
 });
 
 describe("ConfigService", () => {
+  it("отправляет двум владельцам разные профили под одним именем VPN #1.ovpn", async () => {
+    const cfg = loadConfig({ BOT_TOKEN: "test-token", ADMIN_TELEGRAM_ID: "999", DATABASE_URL: "postgresql://localhost/test" });
+    const { bot } = createBot(cfg, db, service, {} as never, {} as never);
+    bot.botInfo = { id: 999, is_bot: true, first_name: "Bot", username: "test_bot", can_join_groups: false, can_read_all_group_messages: false, supports_inline_queries: false };
+    const issue = async (id: number) => service.issue(
+      await db.upsertUser({ telegramId: String(id), firstName: "Tester" }), "2099-01-01T00:00:00.000Z"
+    );
+    const a = await issue(123);
+    const b = await issue(456);
+    expect(a.clientName).not.toEqual(b.clientName);
+    vi.spyOn(vpn, "downloadClient").mockImplementation(async (_, name) =>
+      Buffer.from("client\ndev tun\nremote vpn.test 1194\n# " + name + "\n"));
+    const sent: unknown[] = [];
+    bot.api.config.use(async (_prev, method, payload: any) => {
+      if (method === "sendDocument") sent.push([payload.chat_id, payload.document.filename, (await payload.document.toRaw()).toString()]);
+      return { ok: true, result: true } as any;
+    });
+    const click = (id: number, configId: string) => bot.handleUpdate({ update_id: id, callback_query: {
+      id: String(id), data: "dl|" + configId, from: { id, first_name: "Tester", is_bot: false }, chat_instance: "1",
+      message: { message_id: 1, date: 1, chat: { id, type: "private" }, text: "menu" }
+    } });
+    await click(123, b.id);
+    expect(sent).toHaveLength(0);
+    await Promise.all([click(123, a.id), click(456, b.id)]);
+    expect(sent).toHaveLength(2);
+    expect(sent).toContainEqual([123, "VPN #1.ovpn", expect.stringContaining(a.clientName)]);
+    expect(sent).toContainEqual([456, "VPN #1.ovpn", expect.stringContaining(b.clientName)]);
+  });
+
+  it("isolates the pilot, resumes only missing files and preserves the common cutoff", async () => {
+    vi.useFakeTimers({toFake:["Date"]});
+    vi.setSystemTime(new Date("2026-12-14T01:00:00Z"));
+    const admin=await db.upsertUser({telegramId:"123",firstName:"Admin"});
+    const other=await db.upsertUser({telegramId:"456",firstName:"Other"});
+    const expires="2099-01-01T00:00:00.000Z";
+    vpn.enabled.set("new",false);
+    const files=[];
+    for(let i=0;i<9;i++) files.push(await service.issue(admin,expires));
+    const untouched=await service.issue(other,expires);
+    vpn.enabled.set("new",true);
+    vi.stubEnv("VPN_REISSUE_SERVER_KEY","new");
+    const main=await service.issue(admin,expires);
+    const until="2026-12-17T19:00:00.000Z";
+    const plan={telegramId:"123",userId:admin.id,token:"123456789012345678901234",source:"old",target:"new",until,files};
+    vi.stubEnv("ENTRY_PILOT",Buffer.from(JSON.stringify(plan)).toString("base64url"));
+    const pilot=entryPilot()!;
+    expect(entryInvitation(pilot,true).text).toContain("17 декабря в 22:00 МСК");
+    expect(entryInvitation(pilot,true).text).toContain("WireGuard");
+    expect(entryInvitation(pilot,false).text).not.toContain("WireGuard");
+    const bot=new Bot("test-token");
+    bot.botInfo={id:999,is_bot:true,first_name:"Bot",username:"test_bot",can_join_groups:false,can_read_all_group_messages:false,supports_inline_queries:false};
+    const cfg=loadConfig({BOT_TOKEN:"test-token",ADMIN_TELEGRAM_ID:"123",VPN_ENTRY_SERVER_KEY:"old",DATABASE_URL:"postgresql://localhost/test"});
+    const locks=new Set<string>();
+    registerEntryPilot(bot,cfg,db,service,locks);
+    const calls:string[]=[];
+    const names:string[]=[];
+    let fail=true;
+    bot.api.config.use(async (_prev,method,payload:any)=>{
+      calls.push(method);
+      if(method==="sendDocument") names.push(payload.document.filename);
+      if(method==="sendDocument" && payload.caption.includes("4/9") && fail) throw new Error("test failure");
+      return {ok:true,result:true} as any;
+    });
+    const click=(id:number,group=false)=>bot.handleUpdate({update_id:1,callback_query:{id:"a",data:"ep|"+pilot.token,
+      from:{id,first_name:"Tester",is_bot:false},chat_instance:"1",
+      message:{message_id:1,date:1,chat:group?{id:-1,type:"group",title:"test"}:{id,type:"private"},text:"menu"}}});
+    await click(456);
+    await click(123,true);
+    expect(calls).toEqual(["answerCallbackQuery","answerCallbackQuery"]);
+    expect(await db.prisma.pendingRevocation.count()).toBe(0);
+    await click(123);
+    await click(123);
+    await vi.waitFor(()=>expect(locks.size).toBe(0),{timeout:5000});
+    expect(calls.filter(c=>c==="sendDocument")).toHaveLength(9);
+    expect(names).toEqual(files.map(f=>f.displayName+".ovpn"));
+    expect(calls).not.toContain("editMessageReplyMarkup");
+    expect(await db.prisma.notification.count({where:{kind:{startsWith:"entry-file/"}}})).toBe(8);
+    const pending=await db.prisma.pendingRevocation.findMany();
+    expect(pending).toHaveLength(9);
+    expect(pending.every(p=>p.scheduledAt.toISOString()===until && p.serverKey==="old")).toBe(true);
+    expect(await db.listDuePendingRevocations(new Date(Date.parse(until)-1))).toHaveLength(0);
+    expect(await db.listDuePendingRevocations(new Date(until))).toHaveLength(9);
+    expect(await db.getConfig(main.id)).toEqual(main);
+    expect(await db.getConfig(untouched.id)).toEqual(untouched);
+    expect(vpn.clients.get("old")).toHaveLength(10);
+    for(const f of files) expect(await db.getConfig(f.id)).toMatchObject({displayName:f.displayName,expiresAt:f.expiresAt,serverKey:"new"});
+    fail=false;
+    calls.length=0;
+    await click(123);
+    await vi.waitFor(()=>expect(locks.size).toBe(0),{timeout:5000});
+    expect(calls.filter(c=>c==="sendDocument")).toHaveLength(1);
+    expect(calls).toContain("editMessageReplyMarkup");
+    expect(await deliverEntryBatch(db,new ConfigService(db,vpn,resolver),pilot,vi.fn())).toEqual({done:9,sent:0});
+    expect(vpn.clients.get("new")).toHaveLength(10);
+    expect((await service.stageEntry(untouched)).revokeAt.getTime()).toBe(Date.now()+3600000);
+  });
   it("выдаёт все новые профили на выбранном входе независимо от загрузки", async () => {
     vi.stubEnv("VPN_REISSUE_SERVER_KEY", "new");
     vpn.clients.get("new")!.push("existing");

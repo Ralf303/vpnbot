@@ -5,7 +5,7 @@ import { hasEntryTrial, readEntryTrial, trialCaption, trialPrompt } from "./entr
 import { entryInstructions } from "./entry-migration.js";
 import { recordDelivery } from "./migration-stats.js";
 import type { UserRecord, VpnConfigRecord } from "./domain.js";
-import { labeledVpnFileName, vpnFileName } from "./file-name.js";
+import { labeledVpnFileName } from "./file-name.js";
 import type { ServerManager } from "./server-manager.js";
 import type { EgressService } from "./egress-service.js";
 import type { GameProfileService } from "./game-profile-service.js";
@@ -319,7 +319,7 @@ export class VkBot {
         const next = await this.configService.stageEntry(config);
         await this.api.sendDocument({
           peerId, file: next.file,
-          fileName: labeledVpnFileName(config.displayName + " (Москва)", next.config.clientName),
+          fileName: labeledVpnFileName(next.config.displayName, next.config.clientName),
           message: entryInstructions(next.revokeAt),
         });
         await recordDelivery(this.db, next.config);
@@ -355,7 +355,7 @@ export class VkBot {
       }
       try {
         const { file, expiresAt } = await readEntryTrial(config);
-        await this.api.sendDocument({ peerId, file, fileName: labeledVpnFileName(config.displayName + " (тест)", config.clientName), message: trialCaption(expiresAt, this.timezone) });
+        await this.api.sendDocument({ peerId, file, fileName: labeledVpnFileName(config.displayName, config.clientName), message: trialCaption(expiresAt, this.timezone) });
       } catch {
         await this.api.sendMessage({ peerId, message: "Тестовый файл недоступен. Старый профиль остаётся доступен." });
       }
@@ -509,7 +509,7 @@ export class VkBot {
       await this.api.sendDocument({
         peerId,
         file,
-        fileName: vpnFileName(config.clientName),
+        fileName: labeledVpnFileName(config.displayName, config.clientName),
         message: `🔐 «${config.displayName}» — действует до ${formatDate(config.expiresAt, this.timezone)}.`,
       });
       await recordDelivery(this.db, config);
@@ -665,7 +665,7 @@ export class VkBot {
       await this.api.sendDocument({
         peerId,
         file: recreated.file,
-        fileName: vpnFileName(recreated.config.clientName),
+        fileName: labeledVpnFileName(recreated.config.displayName, recreated.config.clientName),
         message: `✅ «${recreated.config.displayName}» перевыпущен на сервере «${server.record.name}». Старый файл отключится примерно через пять минут.`,
       });
       await recordDelivery(this.db, recreated.config);
@@ -720,7 +720,7 @@ export class VkBot {
         await this.api.sendDocument({
           peerId,
           file: rotated.file,
-          fileName: vpnFileName(rotated.config.clientName),
+          fileName: labeledVpnFileName(rotated.config.displayName, rotated.config.clientName),
           message: `✅ «${rotated.config.displayName}» перевыпущен. Старый файл больше не подключится. Импортируйте новый файл.${exitWarning}`,
         });
         await recordDelivery(this.db, rotated.config);

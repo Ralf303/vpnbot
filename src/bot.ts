@@ -15,6 +15,7 @@ import { keyboard as vkKeyboard } from "./vk-bot.js";
 import { ConfigService } from "./config-service.js";
 import { hasEntryTrial, readEntryTrial, trialCaption, trialPrompt } from "./entry-trial.js";
 import { entryInstructions } from "./entry-migration.js";
+import { registerEntryPilot } from "./entry-pilot.js";
 import { migrationSnapshot, migrationView, recordDelivery } from "./migration-stats.js";
 import { AppDatabase } from "./database.js";
 import type {
@@ -25,7 +26,7 @@ import type {
 } from "./domain.js";
 import type { VpnServerTarget } from "./openvpn.js";
 import { ServerManager, type ServerWithTarget } from "./server-manager.js";
-import { labeledVpnFileName, vpnFileName } from "./file-name.js";
+import { labeledVpnFileName } from "./file-name.js";
 import {
   TrafficService,
   type ConfigConnectionState,
@@ -160,6 +161,8 @@ export function createBot(
     }
     await next();
   });
+
+  registerEntryPilot(bot, appConfig, db, configService, allFilesLocks);
 
   bot.command("start", async (ctx) => {
     pendingInputs.delete(String(ctx.from?.id ?? ""));
@@ -648,7 +651,7 @@ export function createBot(
     try {
       const file = await configService.download(config);
       await ctx.replyWithDocument(
-        new InputFile(file, vpnFileName(config.clientName)),
+        new InputFile(file, labeledVpnFileName(config.displayName, config.clientName)),
         {
           caption: `🔐 Конфиг «${config.displayName}». Действует до ${formatDate(config.expiresAt, appConfig.timezone)}.`,
         }
@@ -673,7 +676,7 @@ export function createBot(
     await ctx.answerCallbackQuery({ text: "Готовлю файл новой Москвы…" });
     try {
       const next = await configService.stageEntry(config);
-      await ctx.replyWithDocument(new InputFile(next.file, labeledVpnFileName(config.displayName + " (Москва)", next.config.clientName)), {
+      await ctx.replyWithDocument(new InputFile(next.file, labeledVpnFileName(next.config.displayName, next.config.clientName)), {
         caption: entryInstructions(next.revokeAt),
       });
       await recordDelivery(db, next.config);
@@ -720,7 +723,7 @@ export function createBot(
     await ctx.answerCallbackQuery();
     try {
       const { file, expiresAt } = await readEntryTrial(config);
-      await ctx.replyWithDocument(new InputFile(file, labeledVpnFileName(config.displayName + " (тест)", config.clientName)), { caption: trialCaption(expiresAt, appConfig.timezone) });
+      await ctx.replyWithDocument(new InputFile(file, labeledVpnFileName(config.displayName, config.clientName)), { caption: trialCaption(expiresAt, appConfig.timezone) });
     } catch (error) {
       logError(error);
       await ctx.reply("Тестовый файл получить не удалось. Старый профиль остаётся доступен.");
@@ -761,7 +764,7 @@ export function createBot(
           `✅ Файл «${rotated.config.displayName}» перевыпущен. Старый файл больше не подключится.${exitWarning}`,
           new InlineKeyboard().text("🔎 Открыть конфиг", `uc|${rotated.config.id}`).row().text("🏠 Главное меню", "m"));
         await ctx.replyWithDocument(
-          new InputFile(rotated.file, vpnFileName(rotated.config.clientName)),
+          new InputFile(rotated.file, labeledVpnFileName(rotated.config.displayName, rotated.config.clientName)),
           { caption: `🔐 Новый файл для «${rotated.config.displayName}». Удалите старый профиль и импортируйте этот файл. Действует до ${formatDate(rotated.config.expiresAt, appConfig.timezone)}.${exitWarning}` }
         );
         await recordDelivery(db, rotated.config);
@@ -860,7 +863,7 @@ export function createBot(
         await ctx.replyWithDocument(
           new InputFile(
             recreated.file,
-            vpnFileName(recreated.config.clientName)
+            labeledVpnFileName(recreated.config.displayName, recreated.config.clientName)
           ),
           {
             caption: `🔐 Новый файл для «${recreated.config.displayName}» (сервер «${server.record.name}»). Действует до ${formatDate(recreated.config.expiresAt, appConfig.timezone)}. Переключитесь на него: старый конфиг отключится примерно через 5 минут.`,
@@ -1406,7 +1409,7 @@ export function createBot(
     try {
       const file = await configService.downloadExisting(config);
       await ctx.replyWithDocument(
-        new InputFile(file, vpnFileName(config.clientName)),
+        new InputFile(file, labeledVpnFileName(config.displayName, config.clientName)),
         {
           caption: `🔐 Текущий файл конфига «${config.displayName}». Файл не перевыпускался.`,
           reply_markup: new InlineKeyboard().text(
@@ -1483,7 +1486,7 @@ export function createBot(
         await bot.api
           .sendDocument(
             user.telegramId,
-            new InputFile(moved.file, vpnFileName(moved.config.clientName)),
+            new InputFile(moved.file, labeledVpnFileName(moved.config.displayName, moved.config.clientName)),
             {
               caption: `🔄 Конфиг «${moved.config.displayName}» перенесён администратором на сервер «${targetName}». Старый файл больше не подключится. Используйте этот новый файл. Срок действия: до ${formatDate(moved.config.expiresAt, appConfig.timezone)}.`,
               reply_markup: new InlineKeyboard().text(
