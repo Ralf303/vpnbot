@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, it, expect, vi } from "vitest";
-import { deflateSync } from "node:zlib";
 import { createCleanDatabase } from "./database-fixture.js";
 import { createBot } from "../src/bot.js";
 import { ConfigService } from "../src/config-service.js";
 import { loadConfig } from "../src/config.js";
 import { EntryCampaignJob, scheduleEntry, cancelEntry } from "../src/entry-campaign.js";
-import { widgetHtml } from "../src/widget-html.js";
 
 const cfg = loadConfig({BOT_TOKEN:"test-token",ADMIN_TELEGRAM_ID:"999",VPN_ENTRY_SERVER_KEY:"old",DATABASE_URL:"postgresql://localhost/test"});
 const send = new Date("2026-12-14T09:00:00Z");
@@ -21,8 +19,6 @@ const click = (id:number,data:string,message_id=88)=>bot.handleUpdate({update_id
   from:actor(id),chat_instance:"1",message:{message_id,date:1,chat:{id,type:"private"},text:"menu"}}});
 const command = (id:number,group=false)=>bot.handleUpdate({update_id:1,message:{date:1,message_id:7,
   from:actor(id),text:"/adm",chat:group?{id:-1,type:"group",title:"test"}:{id,type:"private"}}});
-const widget = (id:number,data:string,group=false) => bot.handleUpdate({update_id:7,widget_query:{
-  id:"test",from:actor(id),message_id:7,chat:{id,type:group?"group":"private"},data}} as any);
 beforeEach(async()=>{
   vi.useFakeTimers({toFake:["Date"]});
   vi.setSystemTime(+send-1000);
@@ -123,22 +119,23 @@ it("retries explicit throttling after restart, but never repeats accepted or unc
   const rows=await db.prisma.entryInvite.findMany({orderBy:{userId:"asc"}});
   expect(rows.map(r=>r.state)).toEqual(["sent","sent","unknown","failed"]);
 });
-it("ignores non-admin /adm silently and validates every widget request",async()=>{
+it("keeps /adm private and uses native Telegram messages for overview and refresh",async()=>{
   vi.stubEnv("VPN_REISSUE_SERVER_KEY","new");
-  await command(123);await command(999,true);await widget(123,"adm:menu");await widget(999,"adm:menu",true);
+  await command(123);await command(999,true);await click(123,"adm");
   expect(calls).toHaveLength(0);
   expect(await db.prisma.user.count()).toBe(0);
   await command(999);
-  expect(calls[0]?.method).toBe("sendWidget");
+  expect(calls.map(c=>c.method)).toEqual(["sendMessage"]);
   const p=calls[0]!.payload;
-  expect(p.chat_id).toBe("999");expect(p.protect_content).toBe(true);
-  expect(Buffer.byteLength(widgetHtml)).toBeLessThan(32769);
-  expect(deflateSync(widgetHtml,{level:9}).length).toBeLessThan(4097);
-  expect(JSON.parse(p.chat_data).week).toHaveLength(7);
-  await widget(999,"adm:refresh");
-  expect(calls.at(-1)?.method).toBe("editMessageWidgetData");
-  await widget(999,"adm:menu");
+  expect(String(p.chat_id)).toBe("999");expect(p.protect_content).toBe(true);
+  expect(p.text).toContain("Трафик за 7 дней");
+  expect(p.text).not.toContain("Cloak");
+  expect(p.reply_markup.inline_keyboard.flat().map((b:any)=>b.callback_data))
+    .toEqual(["ms","ms|old|0","as","a","adm"]);
+  await click(999,"adm");
+  expect(calls.at(-1)?.method).toBe("editMessageText");
+  await click(999,"a");
   expect(calls.at(-1)?.payload.text).toContain("Админ-панель");
-  await widget(999,"adm:ms");
+  await click(999,"ms");
   expect(calls.at(-1)?.payload.parse_mode).toBe("HTML");
 });

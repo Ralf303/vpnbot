@@ -17,7 +17,7 @@ import { hasEntryTrial, readEntryTrial, trialCaption, trialPrompt } from "./entr
 import { entryInstructions } from "./entry-migration.js";
 import { registerEntryPilot } from "./entry-pilot.js";
 import { cancelEntry } from "./entry-campaign.js";
-import { registerWidget, widgetData } from "./admin-widget.js";
+import { adminOverview } from "./admin-overview.js";
 import { migrationSnapshot, migrationView, recordDelivery } from "./migration-stats.js";
 import { AppDatabase } from "./database.js";
 import type {
@@ -96,21 +96,20 @@ export function createBot(
   let broadcastRunning = false;
   const allFilesLocks = new Set<string>();
   const adminId = appConfig.adminTelegramId;
-  const getSnapshot = () => migrationSnapshot(db, trafficService, gameProfiles,
-    appConfig.entryServerKey!, process.env.VPN_REISSUE_SERVER_KEY!);
-  registerWidget(bot, adminId, () => widgetData(db, getSnapshot()), async action => {
-    if (action === "menu") {
-      const {text,keyboard} = await adminMenu(db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot);
-      await bot.api.sendMessage(adminId, text, { reply_markup:keyboard, protect_content:true });
-    } else if (action === "search") {
-      pendingInputs.set(adminId,{kind:"search"});
-      await bot.api.sendMessage(adminId, "🔎 Пришли username или Telegram ID пользователя.", {
-        reply_markup:new InlineKeyboard().text("Отмена","a"), protect_content:true });
-    } else {
-      const view = migrationView(await getSnapshot(), action === "left" ? "ms|old|0" : "ms");
-      await bot.api.sendMessage(adminId, view.text, { reply_markup:view.keyboard, parse_mode:"HTML", protect_content:true });
-    }
-  }, () => pendingInputs.delete(adminId));
+  // Consume the private command before the account upsert and pending text handlers.
+  bot.use(async (ctx, next) => {
+    const refresh = ctx.callbackQuery?.data === "adm";
+    if (!refresh && !/^\/adm(?:@\w+)?(?:\s|$)/i.test(ctx.message?.text ?? "")) return next();
+    if (ctx.chat?.type !== "private" || String(ctx.from?.id) !== adminId || ctx.chat.id !== ctx.from?.id) return;
+    pendingInputs.delete(adminId);
+    if (refresh) await ctx.answerCallbackQuery();
+    const source = appConfig.entryServerKey, target = process.env.VPN_REISSUE_SERVER_KEY;
+    const overview = source && target ? await adminOverview(db,
+      migrationSnapshot(db, trafficService, gameProfiles, source, target)).catch(() => null) : null;
+    const view = overview ?? await adminMenu(db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot);
+    if (refresh) await edit(ctx, view.text, view.keyboard, undefined, true);
+    else await ctx.reply(view.text, { reply_markup:view.keyboard, parse_mode:"HTML", protect_content:true });
+  });
   const emergency = egress ? new EgressAdmin(egress) : undefined;
   const emergencyReply = (ctx: Context): EmergencyReply => async (text, rows) => {
     const keys = new InlineKeyboard();
@@ -1884,6 +1883,8 @@ async function adminMenu(db:AppDatabase, gameProfileReady=false, gamePilot=false
     .text("📊 Статистика", "at")
     .row()
     .text("🚚 Статистика переезда", "ms")
+    .row()
+    .text("📈 Обзор", "adm")
     .row()
     .text("🏠 Главное меню", "m");
   return {text,keyboard};

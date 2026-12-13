@@ -201,6 +201,6 @@ export function migrationView(s: Snapshot, route: string) {
   }
   if (!s.oldLive || !s.newLive) lines.push("⚠️ Нет части данных об активных подключениях OpenVPN.");
   if (!s.oldWG || !s.newWG) lines.push("⚠️ Нет части данных о связи WireGuard.");
-  keyboard.text("🔄 Обновить", "refresh|" + route).text("🛠 Админ-панель","a");
+  keyboard.text("🔄 Обновить", "refresh|" + route).text("📈 Обзор","adm").row().text("🛠 Админ-панель","a");
   return { text: lines.join("\n"), keyboard };
 }
