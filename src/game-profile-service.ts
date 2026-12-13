@@ -97,7 +97,18 @@ export class GameProfileService {
     });
   }
 
-  private async execute(action: "enable" | "get" | "disable" | "forget-admin", userId: number, next = false): Promise<Buffer> {
+  async activity(next: boolean): Promise<Map<number, number>> {
+    const raw = JSON.parse((await this.execute("activity", 0, next)).toString("utf8"));
+    const times = new Map<number, number>();
+    for (const [slot, seconds] of Object.entries(raw)) {
+      if (!/^[1-9]\d*$/.test(slot) || typeof seconds !== "number" || !Number.isSafeInteger(seconds) || seconds < 0)
+        throw new Error("Некорректная статистика WireGuard");
+      times.set(Number(slot), seconds * 1000);
+    }
+    return times;
+  }
+
+  private async execute(action: "enable" | "get" | "disable" | "forget-admin" | "activity", userId: number, next = false): Promise<Buffer> {
     if (!Number.isSafeInteger(userId) || userId < 0) throw new Error("Некорректный пользователь");
     const key = next ? process.env.GAME_NEW_SERVER_KEY : this.config.entryServerKey;
     if (!key) throw new Error("Игровой профиль не настроен");
@@ -110,7 +121,7 @@ export class GameProfileService {
       privateKey: target.privateKey,
       hostFingerprint: target.hostFingerprint,
       command: `sudo /usr/local/sbin/vpnbot-game-helper ${action} ${userId}`,
-      timeoutMs: 30_000,
+      timeoutMs: action === "activity" ? 8_000 : 30_000,
       proxyUrl: undefined,
     });
   }

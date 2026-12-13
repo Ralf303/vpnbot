@@ -146,11 +146,24 @@ def retire_admin():
     path.unlink()
 
 
+def activity():
+    # Export user slots and handshake times only. Never return keys or endpoints.
+    seen = dict(line.split() for line in run("wg", "show", INTERFACE, "latest-handshakes").stdout.splitlines())
+    slots = {}
+    for path in BASE.glob("user-*.json"):
+        match = re.fullmatch(r"user-([1-9][0-9]*)\.json", path.name)
+        if match:
+            public = json.loads(path.read_text())["public_key"]
+            if public in seen:
+                slots[match[1]] = int(seen[public])
+    return slots
+
+
 def main():
     if os.geteuid() != 0 or len(sys.argv) not in (2, 3):
         raise ValueError("invalid invocation")
     action = sys.argv[1]
-    if action not in ("enable", "get", "disable", "restore", "cleanup", "forget-admin"):
+    if action not in ("enable", "get", "disable", "restore", "cleanup", "forget-admin", "activity"):
         raise ValueError("invalid action")
     if action in ("restore", "cleanup"):
         if len(sys.argv) != 2:
@@ -172,6 +185,11 @@ def main():
                     remove_rules(state["address"])
             return
         user_id = int(sys.argv[2])
+        if action == "activity" and user_id == 0:
+            print(json.dumps(activity()))
+            return
+        if action == "activity":
+            raise ValueError("invalid activity request")
         if action == "forget-admin":
             if not NEW_ENTRY or user_id != 0:
                 raise ValueError("invalid admin cleanup")

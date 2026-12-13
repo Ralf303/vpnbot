@@ -15,6 +15,7 @@ import { keyboard as vkKeyboard } from "./vk-bot.js";
 import { ConfigService } from "./config-service.js";
 import { hasEntryTrial, readEntryTrial, trialCaption, trialPrompt } from "./entry-trial.js";
 import { entryInstructions } from "./entry-migration.js";
+import { migrationSnapshot, migrationView, recordDelivery } from "./migration-stats.js";
 import { AppDatabase } from "./database.js";
 import type {
   LegacyClientRecord,
@@ -610,6 +611,7 @@ export function createBot(
               caption: `🔐 ${config.displayName}\n📅 Действует до ${formatDate(config.expiresAt, appConfig.timezone)}`,
             }
           );
+          if (ctx.chat?.type === "private") await recordDelivery(db, config);
           delivered += 1;
         } catch (error) {
           failed += 1;
@@ -651,6 +653,7 @@ export function createBot(
           caption: `🔐 Конфиг «${config.displayName}». Действует до ${formatDate(config.expiresAt, appConfig.timezone)}.`,
         }
       );
+      await recordDelivery(db, config);
     } catch (error) {
       logError(error);
       await ctx.reply(
@@ -673,6 +676,7 @@ export function createBot(
       await ctx.replyWithDocument(new InputFile(next.file, labeledVpnFileName(config.displayName + " (Москва)", next.config.clientName)), {
         caption: entryInstructions(next.revokeAt),
       });
+      await recordDelivery(db, next.config);
     } catch (error) {
       logError(error);
       await ctx.reply("Не удалось отправить файл. Нажмите «Получить файл» в карточке, чтобы скачать действующий профиль.");
@@ -760,6 +764,7 @@ export function createBot(
           new InputFile(rotated.file, vpnFileName(rotated.config.clientName)),
           { caption: `🔐 Новый файл для «${rotated.config.displayName}». Удалите старый профиль и импортируйте этот файл. Действует до ${formatDate(rotated.config.expiresAt, appConfig.timezone)}.${exitWarning}` }
         );
+        await recordDelivery(db, rotated.config);
       } catch (deliveryError) {
         logError(deliveryError);
         await ctx.reply("Файл перевыпущен, но отправить его не удалось. Откройте конфиг и нажмите «Получить файл».",
@@ -861,6 +866,7 @@ export function createBot(
             caption: `🔐 Новый файл для «${recreated.config.displayName}» (сервер «${server.record.name}»). Действует до ${formatDate(recreated.config.expiresAt, appConfig.timezone)}. Переключитесь на него: старый конфиг отключится примерно через 5 минут.`,
           }
         );
+        await recordDelivery(db, recreated.config);
       } catch (deliveryError) {
         logError(deliveryError);
         await ctx
@@ -964,6 +970,29 @@ export function createBot(
       });
     } catch {
       await ctx.reply("Не удалось получить игровой профиль. Сообщите администратору сервера.");
+    }
+  });
+
+  let snapshot: ReturnType<typeof migrationSnapshot> | undefined;
+  let captured = 0;
+  bot.callbackQuery(/^(refresh\|)?(ms(?:\|(?:old|new|live|sent|used|check|game)\|\d{1,5}(?:\|\d{1,10})?)?)$/, async ctx => {
+    if (!isAdmin(ctx, appConfig) || ctx.chat?.type !== "private" || ctx.chat.id !== ctx.from.id)
+      return showAlert(ctx, "Статистика доступна администратору в личном чате.");
+    const oldKey = appConfig.entryServerKey, newKey = process.env.VPN_REISSUE_SERVER_KEY;
+    if (!oldKey || !newKey || oldKey === newKey) return showAlert(ctx, "Серверы переезда не настроены.");
+    await ctx.answerCallbackQuery();
+    try {
+      if (!snapshot || ctx.match[1] || ctx.match[2] === "ms" || Date.now() - captured > 45_000) {
+        captured = Date.now();
+        snapshot = migrationSnapshot(db, trafficService, gameProfiles, oldKey, newKey);
+      }
+      const view = migrationView(await snapshot, ctx.match[2]!);
+      await edit(ctx, view.text, view.keyboard);
+    } catch (error) {
+      snapshot = undefined;
+      logError(error);
+      await edit(ctx, "Не удалось загрузить статистику переезда.",
+        new InlineKeyboard().text("🔄 Обновить", "ms").text("🛠 Админ-панель", "a"));
     }
   });
 
@@ -1463,6 +1492,7 @@ export function createBot(
               ),
             }
           )
+          .then(() => recordDelivery(db, moved.config))
           .catch(logError);
       }
 
@@ -1813,6 +1843,8 @@ async function showAdminMain(
     .text("⏳ Продлить все конфиги", "ax")
     .row()
     .text("📊 Статистика", "at")
+    .row()
+    .text("🚚 Статистика переезда", "ms")
     .row()
     .text("🏠 Главное меню", "m");
   await edit(ctx, text, keyboard);

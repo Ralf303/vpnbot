@@ -3,6 +3,7 @@ import type { AppDatabase } from "./database.js";
 import type { ConfigService } from "./config-service.js";
 import { hasEntryTrial, readEntryTrial, trialCaption, trialPrompt } from "./entry-trial.js";
 import { entryInstructions } from "./entry-migration.js";
+import { recordDelivery } from "./migration-stats.js";
 import type { UserRecord, VpnConfigRecord } from "./domain.js";
 import { labeledVpnFileName, vpnFileName } from "./file-name.js";
 import type { ServerManager } from "./server-manager.js";
@@ -321,6 +322,7 @@ export class VkBot {
           fileName: labeledVpnFileName(config.displayName + " (Москва)", next.config.clientName),
           message: entryInstructions(next.revokeAt),
         });
+        await recordDelivery(this.db, next.config);
       } catch {
         await this.api.sendMessage({ peerId, message: "Не удалось отправить файл. Нажмите «Получить файл» в карточке, чтобы скачать действующий профиль." });
       }
@@ -510,6 +512,7 @@ export class VkBot {
         fileName: vpnFileName(config.clientName),
         message: `🔐 «${config.displayName}» — действует до ${formatDate(config.expiresAt, this.timezone)}.`,
       });
+      await recordDelivery(this.db, config);
     } catch (error) {
       console.error(`Не удалось отправить VK-файл ${config.id}`, error);
       await this.api.sendMessage({
@@ -560,6 +563,7 @@ export class VkBot {
             fileName: labeledVpnFileName(config.displayName, config.clientName),
             message: `🔐 ${config.displayName} — до ${formatDate(config.expiresAt, this.timezone)}`,
           });
+          if (peerId === vkId) await recordDelivery(this.db, config);
           delivered += 1;
         } catch (error) {
           console.error(`Не удалось массово отправить VK-файл ${config.id}`, error);
@@ -664,6 +668,7 @@ export class VkBot {
         fileName: vpnFileName(recreated.config.clientName),
         message: `✅ «${recreated.config.displayName}» перевыпущен на сервере «${server.record.name}». Старый файл отключится примерно через пять минут.`,
       });
+      await recordDelivery(this.db, recreated.config);
       await this.api.sendMessage({
         peerId,
         message: "Импортируйте новый файл в OpenVPN Connect.",
@@ -718,6 +723,7 @@ export class VkBot {
           fileName: vpnFileName(rotated.config.clientName),
           message: `✅ «${rotated.config.displayName}» перевыпущен. Старый файл больше не подключится. Импортируйте новый файл.${exitWarning}`,
         });
+        await recordDelivery(this.db, rotated.config);
       } catch (error) {
         console.error(`Не удалось отправить перевыпущенный VK-конфиг ${config.id}`, error);
         await this.api.sendMessage({ peerId, message: "Файл перевыпущен, но отправить его не удалось. Нажмите «Получить файл» в карточке конфига.", keyboard: configKeyboard(config.id) });

@@ -12,6 +12,13 @@ loader.exec_module(helper)
 
 
 class RestoreRulesTest(unittest.TestCase):
+    def test_activity_only_reports_registered_user_slots(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(helper, 'BASE', Path(directory)), patch.object(helper, 'run') as run:
+            run.return_value.stdout = "abc\t123\nadmin\t170\nunused\t0\n"
+            for slot, key in [(0, "admin"), (1, "abc"), (2, "gone"), (3, "unused")]:
+                helper.state_path(slot).write_text('{"public_key":"' + key + '","profile":"secret"}')
+            self.assertEqual(helper.activity(), {"1": 123, "3": 0})
+
     def test_restore_adds_missing_admin_route_without_changing_user_states(self):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(helper, 'BASE', Path(directory)), \
