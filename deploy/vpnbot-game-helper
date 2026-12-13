@@ -17,6 +17,9 @@ INTERFACE = "wg-game-v2" if NEW_ENTRY else "wg-game-ru"
 CONF = Path(f"/etc/wireguard/{INTERFACE}.conf")
 SERVER_PUB = Path(f"/etc/wireguard/{INTERFACE}.pub")
 TAG = "vpnbot-game-user"
+# The original Moscow entry uses the existing Germany 2 transit and NAT.
+LEGACY_EXIT = "wge3"
+LEGACY_TABLE = "23003"
 
 
 def run(*args, input_text=None, check=True):
@@ -73,21 +76,21 @@ def rule_commands(address):
         # The new entry routes its entire WireGuard subnet through a dedicated table.
         return []
     return [
-        ["ip", "rule", "add", "pref", "12002", "from", f"{address}/32", "lookup", "23001"],
+        ["ip", "rule", "add", "pref", "11999", "from", f"{address}/32", "lookup", LEGACY_TABLE],
         ["iptables", "-w", "-I", "DOCKER-USER", "1", "-i", INTERFACE,
-         "-s", f"{address}/32", "-o", "wg-de", "-m", "comment", "--comment", TAG, "-j", "ACCEPT"],
-        ["iptables", "-w", "-I", "DOCKER-USER", "1", "-i", "wg-de",
+         "-s", f"{address}/32", "-o", LEGACY_EXIT, "-m", "comment", "--comment", TAG, "-j", "ACCEPT"],
+        ["iptables", "-w", "-I", "DOCKER-USER", "1", "-i", LEGACY_EXIT,
          "-o", INTERFACE, "-d", f"{address}/32", "-m", "conntrack", "--ctstate",
          "RELATED,ESTABLISHED", "-m", "comment", "--comment", TAG, "-j", "ACCEPT"],
         ["iptables", "-w", "-t", "nat", "-I", "POSTROUTING", "-s", f"{address}/32",
-         "-o", "wg-de", "-m", "comment", "--comment", TAG,
+         "-o", LEGACY_EXIT, "-m", "comment", "--comment", TAG,
          "-j", "SNAT", "--to-source", "10.9.0.1"],
     ]
 
 
 def has_rule(args):
     if args[0] == "ip":
-        return f"from {args[6].removesuffix('/32')} lookup 23001" in run("ip", "rule", "show").stdout
+        return f"from {args[6].removesuffix('/32')} lookup {args[-1]}" in run("ip", "rule", "show").stdout
     check_args = args.copy()
     insert = check_args.index("-I")
     check_args[insert] = "-C"
@@ -97,7 +100,8 @@ def has_rule(args):
 
 
 def add_rules(address):
-    for args in rule_commands(address):
+    # Install forwarding and SNAT before directing a live client to this exit.
+    for args in reversed(rule_commands(address)):
         if not has_rule(args):
             run(*args)
 
