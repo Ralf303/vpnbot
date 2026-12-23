@@ -9,9 +9,9 @@ import { expiryFromDate, extendedExpiryDate } from "./time.js";
 
 type NewProfile = { userId: number; name: string };
 type Target = NewProfile | GameRow;
-type Change = "rename" | "extend" | "date" | "suspend" | "resume" | "revoke";
+type Change = "rename" | "extend" | "date" | "permanent" | "suspend" | "resume" | "revoke";
 type Operation =
-  | { kind: "create"; target: NewProfile; expiresAt: Date }
+  | { kind: "create"; target: NewProfile; expiresAt: Date | null }
   | { kind: "change"; row: GameRow; action: Change; value: string }
   | { kind: "bulk"; days: number; count: number };
 type Step =
@@ -52,7 +52,7 @@ function back(target: Target): string {
 }
 
 function cancel(to: string): InlineKeyboard {
-  return new InlineKeyboard().text("Отмена", to);
+  return new InlineKeyboard().text("❌ Отмена", to);
 }
 
 async function show(ctx: Context, text: string, keyboard: InlineKeyboard): Promise<void> {
@@ -118,7 +118,7 @@ class GameAdmin {
       .text("👤 К пользователю", `au|${userId}`).text("📊 WireGuard", "wgstats");
     await show(this.ctx, [
       "🎮 <b>Игровые конфиги WireGuard</b>", owner, "",
-      profiles.length ? `Всего <b>${profiles.length}</b> · выбери конфиг для управления.` : "У пользователя пока нет игровых конфигов.",
+      profiles.length ? `Всего <b>${profiles.length}</b> · выберите конфиг для управления.` : "У пользователя пока нет игровых конфигов.",
     ].join("\n"), keys);
   }
 
@@ -129,16 +129,17 @@ class GameAdmin {
       DateTime.fromMillis(seen, { zone: this.config.timezone }).toFormat("dd.MM.yyyy HH:mm");
     const keys = new InlineKeyboard();
     if (row.slot > 0) {
-      if (row.expiresAt) keys.text("💳 +1 месяц", `wgax|month|${row.slot}`).primary();
-      keys.text("📅 Изменить срок", `wgax|period|${row.slot}`).row()
-        .text("✏️ Переименовать", `wgax|rename|${row.slot}`);
+      const expired = row.status === "expired" || (row.expiresAt && row.expiresAt.getTime() <= Date.now());
+      keys.text(expired ? "💳 Продлить" : "📅 Изменить срок", `wgax|period|${row.slot}`);
+      if (row.expiresAt) keys.text("+1 месяц", `wgax|month|${row.slot}`);
+      keys.row().text("✏️ Переименовать", `wgax|rename|${row.slot}`);
       if (row.status === "suspended" && (!row.expiresAt || row.expiresAt.getTime() > Date.now()))
         keys.text("▶️ Возобновить", `wgax|resume|${row.slot}`);
       else if (row.status === "active") keys.text("⏸ Приостановить", `wgax|suspend|${row.slot}`);
-      keys.row().text("🗑 Отозвать", `wgax|revoke|${row.slot}`).danger();
+      keys.row().text("⛔ Отозвать", `wgax|revoke|${row.slot}`).danger().row();
     }
-    keys.text("🔄 Обновить", back(row)).row()
-      .text("🎮 Все игровые", `wga|${row.userId}`).text("👤 К пользователю", `au|${row.userId}`);
+    keys.text("🔄 Обновить", back(row)).text("🎮 Все игровые", `wga|${row.userId}`).row()
+      .text("👤 К пользователю", `au|${row.userId}`).text("🛠 Админ-панель", "a");
     await show(this.ctx, [
       ...(notice ? [notice, ""] : []),
       `🎮 <b>${escape(row.displayName)}</b> · WireGuard`, owner, "",
@@ -155,7 +156,7 @@ class GameAdmin {
     await show(this.ctx, [
       "🎮 <b>WireGuard · обзор</b>", "",
       `Пользователи   <b>${s.users}</b>   ·   Конфиги   <b>${s.total}</b>`,
-      `🟢 Активны   <b>${s.active}</b>`,
+      `🟢 Активны   <b>${s.active}</b>   ·   Из них бессрочно   <b>${s.permanent}</b>`,
       `⏳ Истекают сегодня или в ближайшие 3 дня   <b>${s.soon}</b>`,
       `🔴 Истекли   <b>${s.expired}</b>`,
       `⏸ Приостановлены   <b>${s.suspended}</b>`, "",
@@ -165,23 +166,26 @@ class GameAdmin {
     ].join("\n"), new InlineKeyboard()
       .text("📅 Продлить активные WireGuard", "wgax|bulk").primary().row()
       .text("🔎 Найти клиента", "as").text("🔄 Обновить", "wgstats").row()
-      .text("⬅️ Админ-панель", "a"));
+      .text("🛠 Админ-панель", "a"));
   }
 
   private async periods(target: Target): Promise<void> {
     const key = this.save({ kind: "period", target });
-    const title = "slot" in target ? target.displayName : target.name;
-    const text = "slot" in target && target.expiresAt
-      ? `Сейчас до ${this.date(target.expiresAt)}. Продление считается с даты окончания или с сегодняшнего дня, если срок уже истёк.`
-      : "Срок считается с сегодняшнего дня.";
+    const title = "slot" in target ? `Изменить срок WireGuard для «${target.displayName}»` : `Выдать игровой конфиг «${target.name}»`;
+    const text = !("slot" in target)
+      ? "Срок считается с сегодняшнего дня."
+      : target.expiresAt
+        ? `Сейчас конфиг действует до ${this.date(target.expiresAt)}. Период прибавится к дате окончания. Если срок истёк, отсчёт начнётся сегодня.`
+        : "Сейчас конфиг действует бессрочно. Чтобы ограничить срок, укажите дату или выберите период с сегодняшнего дня.";
     const keys = new InlineKeyboard();
-    for (const [label, code] of [["1 месяц", "1m"], ["3 месяца", "3m"], ["6 месяцев", "6m"], ["1 год", "1y"]] as const) {
+    for (const [label, code] of [["+1 месяц", "1m"], ["+3 месяца", "3m"], ["+6 месяцев", "6m"], ["+1 год", "1y"]] as const) {
       keys.text(label, `wgax|pick|${key}|${code}`);
       if (code === "3m" || code === "1y") keys.row();
     }
-    keys.text("Число дней", `wgax|pick|${key}|days`).text("Точная дата", `wgax|pick|${key}|date`).row()
-      .text("Отмена", back(target));
-    await show(this.ctx, `📅 <b>${escape(title)}</b> · WireGuard\n\n${text}\nМожно указать точную дату окончания.`, keys);
+    keys.text("Число дней", `wgax|pick|${key}|days`).text("📅 Указать дату", `wgax|pick|${key}|date`).row();
+    if (!("slot" in target) || target.expiresAt) keys.text("♾ Бессрочно", `wgax|pick|${key}|permanent`).row();
+    keys.text("⬅️ Назад", back(target));
+    await show(this.ctx, `📅 <b>${escape(title)}</b>\n\n${text}`, keys);
   }
 
   private async term(target: Target, action: "extend" | "date", value: string): Promise<void> {
@@ -219,9 +223,9 @@ class GameAdmin {
     if (operation.kind === "change") who.push(`Текущий срок   ${this.date(operation.row.expiresAt)}`);
     const key = this.save({ kind: "confirm", operation });
     const keys = new InlineKeyboard();
-    if (operation.kind === "change" && operation.action === "revoke") keys.text("Отозвать навсегда", `wgax|ok|${key}`).danger();
+    if (operation.kind === "change" && operation.action === "revoke") keys.text("⛔ Подтвердить отзыв", `wgax|ok|${key}`).danger();
     else keys.text("✅ Подтвердить", `wgax|ok|${key}`).success();
-    keys.row().text("Отмена", target ? back(target) : "wgstats");
+    keys.row().text("❌ Отмена", target ? back(target) : "wgstats");
     await show(this.ctx, ["<b>Подтверждение · WireGuard</b>", "", ...who, detail].join("\n"), keys);
   }
 
@@ -229,14 +233,14 @@ class GameAdmin {
     const requestId = "tg:wg:" + key;
     if (operation.kind === "bulk") {
       if ((await this.service.stats()).eligible !== operation.count)
-        return show(this.ctx, "Количество активных конфигов изменилось. Проверь статистику заново.", cancel("wgstats"));
+        return show(this.ctx, "Количество активных конфигов изменилось. Проверьте статистику заново.", cancel("wgstats"));
       const changed = await this.service.extendAll(operation.days, requestId);
       return show(this.ctx, `✅ Продлено игровых конфигов   <b>${changed}</b>\nДобавлено по ${operation.days} дн.`,
-        new InlineKeyboard().text("📊 WireGuard", "wgstats").text("Админ-панель", "a"));
+        new InlineKeyboard().text("📊 WireGuard", "wgstats").text("🛠 Админ-панель", "a"));
     }
     if (operation.kind === "create") {
       const { target, expiresAt } = operation;
-      if (expiresAt.getTime() <= Date.now()) return show(this.ctx, "Выбери новую дату окончания.", cancel(back(target)));
+      if (expiresAt && expiresAt.getTime() <= Date.now()) return show(this.ctx, "Выберите новую дату окончания.", cancel(back(target)));
       const row = await this.service.create(target.userId, target.name, expiresAt, requestId);
       return this.card(row, "✅ Игровой конфиг создан.");
     }
@@ -245,7 +249,7 @@ class GameAdmin {
     const current = await this.service.get(row.slot);
     if (!current || current.userId !== row.userId || current.status !== row.status || current.displayName !== row.displayName ||
         current.expiresAt?.getTime() !== row.expiresAt?.getTime()) {
-      return show(this.ctx, "Конфиг изменился. Открой его заново.", cancel(`wga|${row.userId}`));
+      return show(this.ctx, "Конфиг изменился. Откройте его заново.", cancel(`wga|${row.userId}`));
     }
     const result = await this.service.change(row.slot, action, value, requestId);
     if (action === "revoke") return show(this.ctx, `✅ Игровой конфиг «${escape(row.displayName)}» отозван.`,
@@ -263,7 +267,7 @@ class GameAdmin {
     const draft = this.draft();
     const isStep = action === "ok" || action === "pick";
     if (isStep && (!draft || key !== draft.key || draft.step.kind !== (action === "ok" ? "confirm" : "period"))) {
-      await this.ctx.answerCallbackQuery({ text: "Эта кнопка устарела. Открой меню заново." });
+      await this.ctx.answerCallbackQuery({ text: "Эта кнопка устарела. Откройте меню заново." });
       return;
     }
     running.add(id);
@@ -273,16 +277,24 @@ class GameAdmin {
       if (data === "wgstats") return await this.stats();
       if (data === "wgax|bulk") {
         this.save({ kind: "bulkDays" });
-        return await show(this.ctx, "📅 <b>Продление WireGuard</b>\n\nПришли число дней от 1 до 3650. Продление затронет только активные игровые конфиги с датой окончания.",
-          new InlineKeyboard().text("+7 дней", "wgax|bulk|7").text("+14 дней", "wgax|bulk|14").text("+30 дней", "wgax|bulk|30").row().text("Отмена", "wgstats"));
+        return await show(this.ctx, "📅 <b>Продление WireGuard</b>\n\nОтправьте число дней от 1 до 3650. Продление затронет только активные игровые конфиги с датой окончания.",
+          new InlineKeyboard().text("+7 дней", "wgax|bulk|7").text("+14 дней", "wgax|bulk|14").text("+30 дней", "wgax|bulk|30").row().text("❌ Отмена", "wgstats"));
       }
       if (action === "bulk" && key && parseExtensionDays(key)) return await this.bulk(Number(key));
       if (action === "ok" && draft?.step.kind === "confirm") return await this.apply(draft.step.operation, draft.key);
       if (action === "pick" && draft?.step.kind === "period" && option) {
         const target = draft.step.target;
+        if (option === "permanent") {
+          if ("slot" in target) {
+            if (!target.expiresAt) return await this.card(target);
+            return await this.confirm({ kind: "change", row: target, action: "permanent", value: "" },
+              "Сделать доступ бессрочным?" + (target.status === "suspended" ? " Ручная пауза сохранится." : ""));
+          }
+          return await this.confirm({ kind: "create", target, expiresAt: null }, "Выдать игровой конфиг бессрочно?");
+        }
         if (option === "date" || option === "days") {
           this.save({ kind: option, target });
-          return await show(this.ctx, option === "date" ? "Пришли дату окончания в формате ДД.ММ.ГГГГ." : "Пришли число дней от 1 до 3650.", cancel(back(target)));
+          return await show(this.ctx, option === "date" ? "📅 Отправьте дату окончания в формате ГГГГ-ММ-ДД." : "Отправьте число дней от 1 до 3650.", cancel(back(target)));
         }
         return await this.term(target, "extend", option);
       }
@@ -291,7 +303,7 @@ class GameAdmin {
         const userId = Number(key);
         const owner = await this.owner(userId);
         this.save({ kind: "name", userId });
-        return await show(this.ctx, `🎮 <b>Новый игровой конфиг</b>\n${owner}\n\nПришли название длиной до 40 символов.`, cancel(`wga|${userId}`));
+        return await show(this.ctx, `🎮 <b>Новый игровой конфиг</b>\n${owner}\n\nОтправьте название длиной до 40 символов.`, cancel(`wga|${userId}`));
       }
       const slot = Number(data.startsWith("wgac|") ? action : key);
       if (!Number.isSafeInteger(slot) || slot < 0 || (slot === 0 && data !== "wgac|0")) throw new Error("Reserved slot");
@@ -302,10 +314,11 @@ class GameAdmin {
       if (action === "month" && row.expiresAt) return await this.term(row, "extend", "1m");
       if (action === "rename") {
         this.save({ kind: "rename", row });
-        return await show(this.ctx, `Пришли новое название для «${escape(row.displayName)}» длиной до 40 символов.`, cancel(back(row)));
+        return await show(this.ctx, `✏️ Отправьте новое название для «${escape(row.displayName)}». Не более 40 символов.`, cancel(back(row)));
       }
       if (action === "suspend" && row.status === "active")
-        return await this.confirm({ kind: "change", row, action, value: "" }, "Приостановить доступ? Файл сохранится. Срок продолжит идти.");
+        return await this.confirm({ kind: "change", row, action, value: "" },
+          "Приостановить доступ? Файл сохранится." + (row.expiresAt ? " Срок продолжит идти." : ""));
       if (action === "resume" && row.status === "suspended" && (!row.expiresAt || row.expiresAt.getTime() > Date.now()))
         return await this.confirm({ kind: "change", row, action, value: "" }, "Возобновить доступ по прежнему файлу?");
       if (action === "revoke")
@@ -329,11 +342,11 @@ class GameAdmin {
     } else if (step.kind === "date") {
       const date = value.replace(/^(\d{2})\.(\d{2})\.(\d{4})$/, "$3-$2-$1");
       const iso = expiryFromDate(date, this.config.timezone);
-      if (!iso || Date.parse(iso) <= Date.now()) await this.ctx.reply("Пришли сегодняшнюю или более позднюю дату в формате ДД.ММ.ГГГГ.");
+      if (!iso || Date.parse(iso) <= Date.now()) await this.ctx.reply("Укажите сегодняшнюю или более позднюю дату в формате ГГГГ-ММ-ДД.");
       else await this.term(step.target, "date", date);
     } else {
       const days = parseExtensionDays(value);
-      if (!days) await this.ctx.reply("Пришли целое число от 1 до 3650.");
+      if (!days) await this.ctx.reply("Отправьте целое число от 1 до 3650.");
       else if (step.kind === "bulkDays") await this.bulk(days);
       else await this.term(step.target, "extend", days + "d");
     }
@@ -342,8 +355,8 @@ class GameAdmin {
 }
 
 async function failure(ctx: Context): Promise<void> {
-  await ctx.reply("Не удалось подтвердить результат. Проверь состояние игрового конфига перед повтором.", {
-    reply_markup: new InlineKeyboard().text("📊 WireGuard", "wgstats").text("Админ-панель", "a"),
+  await ctx.reply("Не удалось подтвердить результат. Проверьте состояние игрового конфига перед повтором.", {
+    reply_markup: new InlineKeyboard().text("📊 WireGuard", "wgstats").text("🛠 Админ-панель", "a"),
   });
 }
 
@@ -355,7 +368,7 @@ export function registerGameAdmin(bot: Bot, service: GameSubscriptionService, ap
     /^wgax\|bulk(?:\|\d{1,4})?$/,
     /^wgax\|(?:new|month|period|rename|suspend|resume|revoke)\|[1-9]\d{0,9}$/,
     /^wgax\|ok\|[\w-]{16}$/,
-    /^wgax\|pick\|[\w-]{16}\|(?:1m|3m|6m|1y|date|days)$/,
+    /^wgax\|pick\|[\w-]{16}\|(?:1m|3m|6m|1y|date|days|permanent)$/,
   ];
   bot.callbackQuery(routes, async ctx => {
     if (!isAdmin(ctx, appConfig)) return;

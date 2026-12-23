@@ -26,7 +26,7 @@ export class ServerManager {
       if (target) result.push({ record, target });
     }
     for (const [key, env] of Object.entries(this.config.envServers)) {
-      if (!records.some((record) => record.key === key)) {
+      if (key !== this.config.retiredEntryKey && !records.some((record) => record.key === key)) {
         result.push({
           record: this.fallbackRecord(key, env.name),
           target: { ...env, key },
@@ -37,6 +37,7 @@ export class ServerManager {
   }
 
   async getServer(serverKey: string): Promise<ServerWithTarget | null> {
+    if (serverKey === this.config.retiredEntryKey) return null;
     const record = await this.db.getServerByKey(serverKey);
     if (record) {
       const target = this.targetFor(record);
@@ -98,7 +99,7 @@ export class ServerManager {
     legacyClients: number;
     pendingRevocations: number;
   }> {
-    if (serverKey === this.config.entryServerKey) {
+    if (serverKey === this.config.entryServerKey || serverKey === this.config.retiredEntryKey) {
       throw new Error("Московскую точку входа нельзя удалить.");
     }
     if (this.gateway.isConfigured(serverKey)) {
@@ -195,6 +196,7 @@ export class ServerManager {
   invalidateCache(): void {}
 
   async bootstrap(serverKey: string, rootPassword: string): Promise<void> {
+    if (serverKey === this.config.retiredEntryKey) throw new Error("Сервер находится в архиве");
     const record = await this.db.getServerByKey(serverKey);
     if (!record) return;
     const fail = async (error: unknown): Promise<void> => {
@@ -254,6 +256,7 @@ export class ServerManager {
   }
 
   private targetFor(record: VpnServerRecord): VpnServerTarget | null {
+    if (record.key === this.config.retiredEntryKey) return null;
     const directEntry = record.key === process.env.VPN_REISSUE_SERVER_KEY;
     return {
       key: record.key,
@@ -306,7 +309,7 @@ export class ServerManager {
   private async nextServerKey(): Promise<string> {
     for (let attempt = 0; attempt < 20; attempt += 1) {
       const candidate = `srv_${(await this.db.maxDynamicServerId()) + 1 + attempt}`;
-      if (!(await this.db.getServerByKey(candidate))) return candidate;
+      if (candidate !== this.config.retiredEntryKey && !(await this.db.getServerByKey(candidate))) return candidate;
     }
     throw new Error("Не удалось выделить ключ сервера");
   }

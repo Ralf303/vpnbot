@@ -111,6 +111,7 @@ export class BackgroundJobs {
       const adminReminders: Array<{ config: VpnConfigRecord; user: UserRecord }> = [];
 
       for (const { config, user } of await this.db.listReminderCandidates()) {
+        if (config.expiresAt === null) continue;
         const days = daysUntilExpiry(
           config.expiresAt,
           this.config.timezone,
@@ -148,9 +149,7 @@ export class BackgroundJobs {
       }
 
       for (const { telegramId, items } of remindersByUser.values()) {
-        items.sort((left, right) =>
-          left.config.expiresAt.localeCompare(right.config.expiresAt)
-        );
+        items.sort((left, right) => left.days - right.days);
         const heading = items.length === 1
           ? "⚠️ Скоро закончится срок действия VPN-конфига:"
           : "⚠️ Скоро закончится срок действия нескольких VPN-конфигов:";

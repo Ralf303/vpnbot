@@ -35,6 +35,10 @@ const CLIENT_NAME_LENGTH = 12;
 const CLIENT_NAME_ALPHABET = "abcdefghijklmnopqrstuvwxyz";
 const RECREATE_GRACE_PERIOD_MS = 5 * 60 * 1000;
 
+function expiredOnRetiredEntry(config: VpnConfigRecord): boolean {
+  return config.status === "expired" && config.serverKey === process.env.VPN_RETIRED_ENTRY_KEY;
+}
+
 function randomClientName(): string {
   return Array.from(
     { length: CLIENT_NAME_LENGTH },
@@ -68,7 +72,7 @@ export class ConfigService {
     }
   ) {}
 
-  async issue(user: UserRecord, expiresAt: string): Promise<VpnConfigRecord> {
+  async issue(user: UserRecord, expiresAt: string | null): Promise<VpnConfigRecord> {
     const target = await this.selectIssueTarget();
     const { clientName } = await this.createUniqueClient(target);
     const now = new Date().toISOString();
@@ -106,7 +110,7 @@ export class ConfigService {
   async bindLegacy(
     user: UserRecord,
     legacy: LegacyClientRecord,
-    expiresAt: string
+    expiresAt: string | null
   ): Promise<VpnConfigRecord> {
     if (legacy.assignedConfigId) throw new Error("Этот клиент уже привязан");
     if (!(await this.servers.resolveTarget(legacy.serverKey)))
@@ -154,7 +158,7 @@ export class ConfigService {
 
   async changeExpiry(
     config: VpnConfigRecord,
-    expiresAt: string
+    expiresAt: string | null
   ): Promise<VpnConfigRecord> {
     return this.withExpiryLock(async () => {
       const current = await this.db.getConfig(config.id);
@@ -177,7 +181,7 @@ export class ConfigService {
     return this.withExpiryLock(() => this.db.extendAllActiveConfigs(period));
   }
 
-  private async changeCurrentExpiry(config: VpnConfigRecord, expiresAt: string): Promise<VpnConfigRecord> {
+  private async changeCurrentExpiry(config: VpnConfigRecord, expiresAt: string | null): Promise<VpnConfigRecord> {
     const hiddenAt = hiddenAtFromExpiry(expiresAt);
     const needsResume = config.status === "expired" || isRevocationDue(config.expiresAt);
     // Keep overdue profiles suspended when editing their date to another overdue date.
@@ -185,11 +189,17 @@ export class ConfigService {
       await this.db.updateInactiveExpiry(config.id, expiresAt, hiddenAt);
       return (await this.db.getConfig(config.id))!;
     }
-    const resumeTarget = needsResume && !config.revokedAt
+    // Only the explicitly retired entry may bypass resuming a suspended certificate.
+    const retired = expiredOnRetiredEntry(config);
+    const successor = process.env.VPN_REISSUE_SERVER_KEY;
+    if (retired && (!successor || successor === config.serverKey)) {
+      throw new Error("Для продления нужен новый сервер входа");
+    }
+    const resumeTarget = needsResume && !config.revokedAt && !retired
       ? await this.requireTarget(config.serverKey)
       : null;
     const resumed = resumeTarget ? await this.vpn.resumeClient(resumeTarget, config.clientName) : "unchanged";
-    if (config.revokedAt || resumed === "revoked") {
+    if (retired || config.revokedAt || resumed === "revoked") {
       const target = await this.selectIssueTarget(config.serverKey);
       const { clientName: newClientName } = await this.createUniqueClient(target);
       try {
@@ -380,7 +390,7 @@ export class ConfigService {
     await this.withExpiryLock(async () => {
       const current = await this.db.getConfig(config.id);
       if (!current || current.status === "revoked") return;
-      if (!current.revokedAt) {
+      if (!current.revokedAt && !expiredOnRetiredEntry(current)) {
         const target = await this.requireTarget(current.serverKey);
         await this.vpn.revokeClient(target, current.clientName);
       }

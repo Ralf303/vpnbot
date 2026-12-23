@@ -1,4 +1,5 @@
 import { Bot, Context, InlineKeyboard, InputFile } from "grammy";
+import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { MessageEntity } from "grammy/types";
 import { DateTime } from "luxon";
@@ -38,24 +39,23 @@ import {
   type ServerTrafficUsage,
 } from "./traffic-service.js";
 import {
-  dateAfterDays,
-  dateAfterMonths,
-  dateAfterYears,
   expiryFromDate,
   extendedExpiryDate,
   formatDate,
+  formatValidity,
   isExpired,
 } from "./time.js";
 
 type DateTarget =
   | { kind: "issue"; userId: number }
   | { kind: "bind"; userId: number; legacyId: number }
-  | { kind: "change"; configId: string };
+  | { kind: "change"; configId: string; updatedAt: string; expiresAt: string | null };
 
 type PendingInput =
   | { kind: "search" }
   | { kind: "rename"; configId: string }
-  | { kind: "date"; target: DateTarget }
+  | { kind: "date-menu"; target: DateTarget; key: string; until: number; confirm: boolean; title: string; back: string }
+  | { kind: "date"; target: DateTarget; until: number }
   | { kind: "broadcast"; audience: BroadcastAudience }
   | { kind: "mass-extension" }
   | { kind: "server-add" }
@@ -100,6 +100,18 @@ export function createBot(
   let broadcastRunning = false;
   const allFilesLocks = new Set<string>();
   const adminId = appConfig.adminTelegramId;
+  // Only the most recently opened expiry menu can change a subscription.
+  bot.use(async (ctx, next) => {
+    if (isPrivateAdmin(ctx, appConfig)) {
+      const step = pendingInputs.get(adminId);
+      const action = ctx.callbackQuery?.data;
+      if ((step?.kind === "date-menu" || step?.kind === "date") &&
+          (ctx.message?.text?.startsWith("/") || (action && !/^d[tc]\|/.test(action)))) {
+        pendingInputs.delete(adminId);
+      }
+    }
+    return next();
+  });
   if (subscriptions) {
     bot.use(async (ctx,next) => {
       const id = String(ctx.from?.id ?? "");
@@ -119,7 +131,7 @@ export function createBot(
     if (ctx.chat?.type !== "private" || String(ctx.from?.id) !== adminId || ctx.chat.id !== ctx.from?.id) return;
     pendingInputs.delete(adminId);
     if (refresh) await ctx.answerCallbackQuery();
-    const source = appConfig.entryServerKey, target = process.env.VPN_REISSUE_SERVER_KEY;
+    const source = appConfig.retiredEntryKey ?? appConfig.entryServerKey, target = process.env.VPN_REISSUE_SERVER_KEY;
     const overview = source && target ? await adminOverview(db,
       migrationSnapshot(db, trafficService, gameProfiles, source, target)).catch(() => null) : null;
     const view = overview ?? await adminMenu(db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot, Boolean(subscriptions));
@@ -238,6 +250,8 @@ export function createBot(
       });
       return;
     }
+    if (pending.kind === "date-menu") return;
+    if (pending.kind === "date" && !isPrivateAdmin(ctx, appConfig)) return;
     pendingInputs.delete(telegramId);
 
     if (pending.kind === "search") {
@@ -431,6 +445,10 @@ export function createBot(
 
     if (!isAdmin(ctx, appConfig)) return;
     if (pending.kind !== "date") return;
+    if (pending.until <= Date.now()) {
+      await ctx.reply("Время ввода истекло. Откройте выбор срока заново.");
+      return;
+    }
     const expiresAt = parseFutureDate(ctx.message.text, appConfig.timezone);
     if (!expiresAt) {
       pendingInputs.set(telegramId, pending);
@@ -655,7 +673,7 @@ export function createBot(
               labeledVpnFileName(config.displayName, config.clientName)
             ),
             {
-              caption: `🔐 ${config.displayName}\n📅 Действует до ${formatDate(config.expiresAt, appConfig.timezone)}`,
+              caption: `🔐 ${config.displayName}\n📅 Действует ${formatValidity(config.expiresAt, appConfig.timezone)}`,
             }
           );
           if (ctx.chat?.type === "private") await recordDelivery(db, config);
@@ -698,7 +716,7 @@ export function createBot(
       await ctx.replyWithDocument(
         new InputFile(file, labeledVpnFileName(config.displayName, config.clientName)),
         {
-          caption: `🔐 Конфиг «${config.displayName}». Действует до ${formatDate(config.expiresAt, appConfig.timezone)}.`,
+          caption: `🔐 Конфиг «${config.displayName}». Действует ${formatValidity(config.expiresAt, appConfig.timezone)}.`,
         }
       );
       await recordDelivery(db, config);
@@ -810,7 +828,7 @@ export function createBot(
           new InlineKeyboard().text("🔎 Открыть конфиг", `uc|${rotated.config.id}`).row().text("🏠 Главное меню", "m"));
         await ctx.replyWithDocument(
           new InputFile(rotated.file, labeledVpnFileName(rotated.config.displayName, rotated.config.clientName)),
-          { caption: `🔐 Новый файл для «${rotated.config.displayName}». Удалите старый профиль и импортируйте этот файл. Действует до ${formatDate(rotated.config.expiresAt, appConfig.timezone)}.${exitWarning}` }
+          { caption: `🔐 Новый файл для «${rotated.config.displayName}». Удалите старый профиль и импортируйте этот файл. Действует ${formatValidity(rotated.config.expiresAt, appConfig.timezone)}.${exitWarning}` }
         );
         await recordDelivery(db, rotated.config);
       } catch (deliveryError) {
@@ -911,7 +929,7 @@ export function createBot(
             labeledVpnFileName(recreated.config.displayName, recreated.config.clientName)
           ),
           {
-            caption: `🔐 Новый файл для «${recreated.config.displayName}» (сервер «${server.record.name}»). Действует до ${formatDate(recreated.config.expiresAt, appConfig.timezone)}. Переключитесь на него: старый конфиг отключится примерно через 5 минут.`,
+            caption: `🔐 Новый файл для «${recreated.config.displayName}» (сервер «${server.record.name}»). Действует ${formatValidity(recreated.config.expiresAt, appConfig.timezone)}. Переключитесь на него: старый конфиг отключится примерно через 5 минут.`,
           }
         );
         await recordDelivery(db, recreated.config);
@@ -959,22 +977,22 @@ export function createBot(
       const id = String(ctx.from.id);
       if (admin) {
         await ctx.answerCallbackQuery();
-        return ctx.reply("🎮 Твой игровой профиль", {reply_markup:new InlineKeyboard().text("Открыть", "wg|card|0")});
+        return ctx.reply("🎮 Ваш игровой профиль", {reply_markup:new InlineKeyboard().text("Открыть", "wg|card|0")});
       }
       const lock = "wg-move:" + id;
       if (operationLocks.has(lock)) return showAlert(ctx, "Файл уже готовится.");
       operationLocks.add(lock);
       try {
         const row = (await subscriptions.listFor(id)).find(r=>r.slot>0 && r.slot<100000000 && !r.issued);
-        if (!row) return showAlert(ctx,"Открой свой игровой профиль в главном меню.");
+        if (!row) return showAlert(ctx,"Откройте Ваш игровой профиль в главном меню.");
         await ctx.answerCallbackQuery();
         const file = await subscriptions.download(id,row.slot);
         await ctx.replyWithDocument(new InputFile(file,"game-msk2.conf"), {
-          caption:"🎮 Игровой профиль WireGuard. Импортируй его в приложение и подключись. Не пересылай файл другим людям.",
+          caption:"🎮 Ваш игровой профиль WireGuard. Импортируйте файл в приложение и подключитесь. Не пересылайте файл другим людям.",
         });
         await ctx.editMessageReplyMarkup({reply_markup:{inline_keyboard:[]}}).catch(()=>{});
       } catch {
-        await ctx.reply("Файл можно запросить из главного меню. Если не получается, напиши мне.");
+        await ctx.reply("Файл можно запросить из главного меню. Если возникнут трудности, напишите мне.");
       } finally { operationLocks.delete(lock); }
       return;
     }
@@ -998,9 +1016,9 @@ export function createBot(
         await ctx.replyWithDocument(new InputFile(file, "game-msk2.conf"), {
           caption: [
             "🎮 Игровой профиль WireGuard на новой Москве",
-            "Импортируй файл как отдельный туннель. Выключи старый VPN, включи game-msk2 и проверь соединение в игре.",
+            "Импортируйте файл как отдельный туннель. Выключите старый VPN, включите game-msk2 и проверьте соединение в игре.",
             timing,
-            "Никому не пересылай этот файл.",
+            "Никому не пересылайте этот файл.",
           ].filter(Boolean).join("\n\n"),
         });
       });
@@ -1010,14 +1028,14 @@ export function createBot(
           .catch(() => console.warn("Не удалось убрать кнопку переноса WireGuard", user.id));
       }
     } catch {
-      await ctx.reply("Не удалось выдать игровой профиль. Попробуй ещё раз чуть позже.");
+      await ctx.reply("Не удалось выдать игровой профиль. Попробуйте ещё раз чуть позже.");
     } finally {
       operationLocks.delete(lock);
     }
   });
 
   bot.callbackQuery("gp", async (ctx) => {
-    if (subscriptions) return showAlert(ctx,"Открой игровой конфиг в главном меню.");
+    if (subscriptions) return showAlert(ctx,"Откройте игровой конфиг в главном меню.");
     if (!isAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
     if (ctx.chat?.type !== "private")
       return showAlert(ctx, "Игровой профиль можно получить только в личном чате с ботом.");
@@ -1064,7 +1082,7 @@ export function createBot(
   bot.callbackQuery(/^(refresh\|)?(ms(?:\|(?:old|new|live|sent|used|check|game)\|\d{1,5}(?:\|\d{1,10})?)?)$/, async ctx => {
     if (!isAdmin(ctx, appConfig) || ctx.chat?.type !== "private" || ctx.chat.id !== ctx.from.id)
       return showAlert(ctx, "Статистика доступна администратору в личном чате.");
-    const oldKey = appConfig.entryServerKey, newKey = process.env.VPN_REISSUE_SERVER_KEY;
+    const oldKey = appConfig.retiredEntryKey ?? appConfig.entryServerKey, newKey = process.env.VPN_REISSUE_SERVER_KEY;
     if (!oldKey || !newKey || oldKey === newKey) return showAlert(ctx, "Серверы переезда не настроены.");
     await ctx.answerCallbackQuery();
     try {
@@ -1095,7 +1113,7 @@ export function createBot(
     await ctx.answerCallbackQuery();
     await edit(
       ctx,
-      `⏳ Массовое продление\n\nБудут продлены ${count} действующих конфигов. Просроченные и отозванные конфиги не изменятся.\n\nСрок прибавляется к текущей дате окончания каждого конфига.\n\nВыберите срок кнопкой или отправьте своё количество дней числом (от 1 до 3650).`,
+      `⏳ Массовое продление\n\nБудут продлены ${count} активных конфигов OpenVPN с датой окончания. Бессрочные, приостановленные и отозванные конфиги останутся без изменений.\n\nСрок прибавляется к текущей дате окончания каждого конфига.\n\nВыберите срок кнопкой или отправьте своё количество дней числом (от 1 до 3650).`,
       new InlineKeyboard()
         .text("+7 дней", "axp|7d")
         .text("+1 месяц", "axp|1m")
@@ -1426,7 +1444,7 @@ export function createBot(
   });
 
   bot.callbackQuery(/^aug\|(\d+)$/, async (ctx) => {
-    if (subscriptions) return showAlert(ctx,"Открой управление WireGuard в карточке пользователя.");
+    if (subscriptions) return showAlert(ctx,"Откройте управление WireGuard в карточке пользователя.");
     if (!isAdmin(ctx, appConfig) || ctx.chat?.type !== "private") return showAlert(ctx, "Недостаточно прав.");
     const user = await db.getUserById(Number(ctx.match[1]));
     if (!user) return showAlert(ctx, "Пользователь не найден.");
@@ -1573,7 +1591,7 @@ export function createBot(
             user.telegramId,
             new InputFile(moved.file, labeledVpnFileName(moved.config.displayName, moved.config.clientName)),
             {
-              caption: `🔄 Конфиг «${moved.config.displayName}» перенесён администратором на сервер «${targetName}». Старый файл больше не подключится. Используйте этот новый файл. Срок действия: до ${formatDate(moved.config.expiresAt, appConfig.timezone)}.`,
+              caption: `🔄 Конфиг «${moved.config.displayName}» перенесён администратором на сервер «${targetName}». Старый файл больше не подключится. Используйте этот новый файл. Действует ${formatValidity(moved.config.expiresAt, appConfig.timezone)}.`,
               reply_markup: new InlineKeyboard().text(
                 "🔎 Открыть конфиг",
                 `uc|${moved.config.id}`
@@ -1606,7 +1624,7 @@ export function createBot(
   });
 
   bot.callbackQuery(/^ai\|(\d+)$/, async (ctx) => {
-    if (!isAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
+    if (!isPrivateAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
     const user = await db.getUserById(Number(ctx.match[1]));
     if (!user) return showAlert(ctx, "Пользователь не найден.");
     await ctx.answerCallbackQuery();
@@ -1614,56 +1632,61 @@ export function createBot(
       ctx,
       { kind: "issue", userId: user.id },
       user.id,
+      `Выдать новый конфиг OpenVPN пользователю ${userLabel(user)}`,
       appConfig.timezone
     );
   });
 
   bot.callbackQuery(/^ae\|(.+)$/, async (ctx) => {
-    if (!isAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
+    if (!isPrivateAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
     const config = await db.getConfig(ctx.match[1]!);
     if (!config || config.status === "revoked")
       return showAlert(ctx, "Конфиг не найден.");
     await ctx.answerCallbackQuery();
     await showDateMenu(
       ctx,
-      { kind: "change", configId: config.id },
+      { kind: "change", configId: config.id, updatedAt: config.updatedAt, expiresAt: config.expiresAt },
       config.userId,
+      `Изменить срок OpenVPN для «${config.displayName}»`,
       appConfig.timezone
     );
   });
 
-  bot.callbackQuery(/^dt\|([ibe])\|([^|]+)\|(30|60|90|6m|1y)$/, async (ctx) => {
-    if (!isAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
-    const target = decodeDateTarget(ctx.match[1]!, ctx.match[2]!);
-    if (!target) return showAlert(ctx, "Действие устарело.");
-    const period = ctx.match[3]!;
-    const duration = period === "6m" ? { months: 6 } : period === "1y" ? { years: 1 } : { days: Number(period) };
-    const currentConfig = target.kind === "change" ? await db.getConfig(target.configId) : null;
-    if (target.kind === "change" && (!currentConfig || currentConfig.status === "revoked"))
-      return showAlert(ctx, "Конфиг не найден.");
-    const date = currentConfig
-      ? extendedExpiryDate(currentConfig.expiresAt, duration, appConfig.timezone)
-      : period === "6m"
-      ? dateAfterMonths(6, appConfig.timezone)
-      : period === "1y"
-        ? dateAfterYears(1, appConfig.timezone)
-        : dateAfterDays(Number(period), appConfig.timezone);
-    const expiresAt = expiryFromDate(date, appConfig.timezone)!;
+  bot.callbackQuery(/^d[tc]\|/, async (ctx) => {
+    if (!isPrivateAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
+    const selection = /^dt\|([\w-]{16})\|(30|60|90|6m|1y|date|forever|confirm)$/.exec(ctx.callbackQuery.data);
+    const draft = pendingInputs.get(adminId);
+    if (!selection || draft?.kind !== "date-menu" || draft.key !== selection[1] ||
+        draft.until <= Date.now() || draft.confirm !== (selection[2] === "confirm"))
+      return showAlert(ctx, "Кнопка устарела. Откройте выбор срока заново.");
+    const { target } = draft;
+    const period = selection[2]!;
+    if (period === "forever" && target.kind === "change" && target.expiresAt === null)
+      return showAlert(ctx, "Конфиг уже действует бессрочно.");
+    pendingInputs.delete(adminId);
+    if (period === "forever") {
+      const key = randomBytes(12).toString("base64url");
+      pendingInputs.set(adminId, { ...draft, key, confirm: true });
+      await ctx.answerCallbackQuery();
+      return edit(ctx, `♾ ${draft.title}?\n\nПодписка будет бессрочной. Напоминаний о продлении и отключения по сроку не будет.`,
+        new InlineKeyboard().text("✅ Подтвердить бессрочный доступ", `dt|${key}|confirm`).row()
+          .text("❌ Отмена", draft.back));
+    }
+    if (period === "date") {
+      pendingInputs.set(adminId, { kind: "date", target, until: draft.until });
+      await ctx.answerCallbackQuery();
+      return edit(ctx, "📅 Отправьте дату окончания в формате ГГГГ-ММ-ДД.",
+        new InlineKeyboard().text("❌ Отмена", draft.back));
+    }
+    let expiresAt: string | null = null;
+    if (period !== "confirm") {
+      const duration = period === "6m" ? { months: 6 } : period === "1y" ? { years: 1 } : { days: Number(period) };
+      const date = extendedExpiryDate(target.kind === "change" ? target.expiresAt : null, duration, appConfig.timezone);
+      expiresAt = expiryFromDate(date, appConfig.timezone);
+      if (!expiresAt) return showAlert(ctx, "Не удалось определить срок действия.");
+    }
     await ctx.answerCallbackQuery({ text: "Выполняю…" });
     await applyDateTarget(ctx, target, expiresAt, appConfig, db, configService, serverManager, vkApi);
-  });
-
-  bot.callbackQuery(/^dc\|([ibe])\|(.+)$/, async (ctx) => {
-    if (!isAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
-    const target = decodeDateTarget(ctx.match[1]!, ctx.match[2]!);
-    if (!target) return showAlert(ctx, "Действие устарело.");
-    pendingInputs.set(String(ctx.from.id), { kind: "date", target });
-    await ctx.answerCallbackQuery();
-    await edit(
-      ctx,
-      "📅 Отправьте дату окончания в формате ГГГГ-ММ-ДД, например 2026-12-31.",
-      new InlineKeyboard().text("❌ Отмена", "a")
-    );
   });
 
   bot.callbackQuery(/^ab\|(\d+)$/, async (ctx) => {
@@ -1727,17 +1750,18 @@ export function createBot(
   });
 
   bot.callbackQuery(/^abl\|(\d+)\|(\d+)$/, async (ctx) => {
-    if (!isAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
+    if (!isPrivateAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
     const userId = Number(ctx.match[1]);
     const legacyId = Number(ctx.match[2]);
     const [user, legacy] = await Promise.all([db.getUserById(userId), db.getLegacyClient(legacyId)]);
-    if (!user || !legacy)
+    if (!user || !legacy || legacy.assignedConfigId)
       return showAlert(ctx, "Запись не найдена.");
     await ctx.answerCallbackQuery();
     await showDateMenu(
       ctx,
       { kind: "bind", userId, legacyId },
       userId,
+      `Привязать «${legacy.clientName}» к пользователю ${userLabel(user)}`,
       appConfig.timezone
     );
   });
@@ -1897,7 +1921,7 @@ async function showUserConfig(
   keyboard.text("⬅️ Назад", "ul").text("🏠 Главное меню", "m");
   await edit(
     ctx,
-    `🔐 Конфиг: ${config.displayName}\n${expired ? "🔴" : "🟢"} Статус: ${status}\n${connectionStatusLine(traffic)}\n🖥 Сервер: ${serverName}\n📅 Действует до: ${formatDate(config.expiresAt, appConfig.timezone)}\n📊 Трафик: ${formatBytes(traffic.totalBytes)} (↑ ${formatBytes(traffic.uploadBytes)}, ↓ ${formatBytes(traffic.downloadBytes)})`,
+    `🔐 Конфиг: ${config.displayName}\n${expired ? "🔴" : "🟢"} Статус: ${status}\n${connectionStatusLine(traffic)}\n🖥 Сервер: ${serverName}\n📅 Действует ${formatValidity(config.expiresAt, appConfig.timezone)}\n📊 Трафик: ${formatBytes(traffic.totalBytes)} (↑ ${formatBytes(traffic.uploadBytes)}, ↓ ${formatBytes(traffic.downloadBytes)})`,
     keyboard
   );
 }
@@ -2147,7 +2171,7 @@ async function showAdminConfig(
     `Пользователь: ${userLabel(user)}`,
     `Статус: ${expired ? "Просрочен" : "Активен"}`,
     connectionStatusLine(traffic),
-    `Действует до: ${formatDate(config.expiresAt, appConfig.timezone)}`,
+    `Действует ${formatValidity(config.expiresAt, appConfig.timezone)}`,
     `Сервер: ${serverName}`,
     `OpenVPN-клиент: ${config.clientName}`,
     `Трафик: ${formatBytes(traffic.totalBytes)} (↑ ${formatBytes(traffic.uploadBytes)}, ↓ ${formatBytes(traffic.downloadBytes)})`,
@@ -2172,26 +2196,32 @@ async function showDateMenu(
   ctx: Context,
   target: DateTarget,
   backUserId: number,
+  title: string,
   timezone: string
 ): Promise<void> {
-  const { code, value } = encodeDateTarget(target);
-  await edit(
-    ctx,
-    target.kind === "change"
-      ? "📅 Выберите срок продления. Быстрые варианты прибавляются к текущей дате окончания конфига; если срок уже истёк — к сегодняшней дате. Указанная вручную дата задаёт точный срок окончания."
-      : `📅 Выберите дату окончания. Быстрые варианты считаются от сегодняшней даты (${DateTime.now().setZone(timezone).toFormat("dd.MM.yyyy")}).`,
-    new InlineKeyboard()
-      .text("+30 дней", `dt|${code}|${value}|30`)
-      .text("+60 дней", `dt|${code}|${value}|60`)
-      .text("+90 дней", `dt|${code}|${value}|90`)
-      .row()
-      .text("+6 месяцев", `dt|${code}|${value}|6m`)
-      .text("+1 год", `dt|${code}|${value}|1y`)
-      .row()
-      .text("📅 Указать дату", `dc|${code}|${value}`)
-      .row()
-      .text("⬅️ Назад", `au|${backUserId}`)
-  );
+  const key = randomBytes(12).toString("base64url");
+  const back = target.kind === "change" ? `ac|${target.configId}` : `au|${backUserId}`;
+  pendingInputs.set(String(ctx.from!.id), {
+    kind: "date-menu", key, target, title, back, confirm: false, until: Date.now() + 15 * 60_000,
+  });
+  const today = DateTime.now().setZone(timezone).toFormat("dd.MM.yyyy");
+  const instructions = target.kind !== "change"
+    ? `Срок считается с сегодняшнего дня (${today}).`
+    : target.expiresAt === null
+      ? "Сейчас конфиг действует бессрочно. Чтобы ограничить срок, укажите дату или выберите период с сегодняшнего дня."
+      : `Сейчас конфиг действует ${formatValidity(target.expiresAt, timezone)}. Период прибавится к дате окончания. Если срок истёк, отсчёт начнётся сегодня.`;
+  const keyboard = new InlineKeyboard()
+    .text("+30 дней", `dt|${key}|30`)
+    .text("+60 дней", `dt|${key}|60`)
+    .text("+90 дней", `dt|${key}|90`)
+    .row()
+    .text("+6 месяцев", `dt|${key}|6m`)
+    .text("+1 год", `dt|${key}|1y`)
+    .row()
+    .text("📅 Указать дату", `dt|${key}|date`);
+  if (target.kind !== "change" || target.expiresAt !== null)
+    keyboard.text("♾ Бессрочно", `dt|${key}|forever`);
+  await edit(ctx, `📅 ${title}\n\n${instructions}`, keyboard.row().text("⬅️ Назад", back));
 }
 
 async function showLegacyClients(
@@ -2228,7 +2258,7 @@ async function showLegacyClients(
 async function applyDateTarget(
   ctx: Context,
   target: DateTarget,
-  expiresAt: string,
+  expiresAt: string | null,
   appConfig: AppConfig,
   db: AppDatabase,
   service: ConfigService,
@@ -2261,7 +2291,7 @@ async function applyDateTarget(
       const serverName = await serverManager.serverName(config.serverKey);
       await respond(
         ctx,
-        `Конфиг «${config.displayName}» выдан пользователю ${userLabel(user)}. Сервер: ${serverName}.`,
+        `Конфиг «${config.displayName}» выдан пользователю ${userLabel(user)}. Сервер: ${serverName}. Действует ${formatValidity(config.expiresAt, appConfig.timezone)}.`,
         new InlineKeyboard()
           .text("🔎 Открыть конфиг", `ac|${config.id}`)
           .row()
@@ -2275,7 +2305,7 @@ async function applyDateTarget(
         db.getUserById(target.userId),
         db.getLegacyClient(target.legacyId),
       ]);
-      if (!user || !legacy)
+      if (!user || !legacy || legacy.assignedConfigId)
         throw new Error("Пользователь или клиент не найден");
       const config = await service.bindLegacy(user, legacy, expiresAt);
       await notifyConfigReady(
@@ -2287,7 +2317,7 @@ async function applyDateTarget(
       );
       await respond(
         ctx,
-        `Клиент «${legacy.clientName}» привязан к ${userLabel(user)}.`,
+        `Клиент «${legacy.clientName}» привязан к ${userLabel(user)}. Действует ${formatValidity(config.expiresAt, appConfig.timezone)}.`,
         new InlineKeyboard()
           .text("🔎 Открыть конфиг", `ac|${config.id}`)
           .row()
@@ -2299,11 +2329,15 @@ async function applyDateTarget(
     const config = await db.getConfig(target.configId);
     if (!config || config.status === "revoked")
       throw new Error("Конфиг не найден");
+    if (config.updatedAt !== target.updatedAt || config.expiresAt !== target.expiresAt) {
+      return respond(ctx, "Данные конфига изменились. Проверьте срок и повторите выбор.",
+        new InlineKeyboard().text("🔎 Открыть конфиг", `ac|${config.id}`));
+    }
     const updated = await service.changeExpiry(config, expiresAt);
     const fileChanged = config.clientName !== updated.clientName;
     const user = await db.getUserById(updated.userId);
     const message = fileChanged
-      ? "✅ Доступ восстановлен. Старый сертификат был отозван. Скачайте новый файл и замените профиль в OpenVPN."
+      ? "✅ Доступ восстановлен. Скачайте новый файл и замените профиль в OpenVPN."
       : "✅ Срок действия изменён. Можно пользоваться текущим файлом.";
     if (!isExpired(updated.expiresAt)) {
       if (user) await notifyConfigReady(ctx, user, updated, appConfig, message, fileChanged);
@@ -2315,7 +2349,7 @@ async function applyDateTarget(
         if (peerId !== null) {
           await vkApi.sendMessage({
             peerId,
-            message: `${message}\n«${updated.displayName}» действует до ${formatDate(updated.expiresAt, appConfig.timezone)}.`,
+            message: `${message}\n«${updated.displayName}» действует ${formatValidity(updated.expiresAt, appConfig.timezone)}.`,
             ...(fileChanged ? { keyboard: vkKeyboard([[{
               label: "📥 Скачать новый файл",
               action: { a: "download", id: updated.id },
@@ -2366,7 +2400,7 @@ async function notifyConfigReady(
   await ctx.api
     .sendMessage(
       user.telegramId,
-      `${prefix}\n«${config.displayName}» действует до ${formatDate(config.expiresAt, appConfig.timezone)}.`,
+      `${prefix}\n«${config.displayName}» действует ${formatValidity(config.expiresAt, appConfig.timezone)}.`,
       {
         reply_markup: keyboard
           .text("🔎 Открыть конфиг", `uc|${config.id}`)
@@ -2418,7 +2452,7 @@ function configListLabel(
   config: VpnConfigRecord,
   state: ConfigConnectionState | undefined
 ): string {
-  return `${statusIcon(config)}${connectionIcon(state)} ${config.displayName}`;
+  return `${statusIcon(config)}${connectionIcon(state)} ${config.displayName}${config.expiresAt === null ? " ♾" : ""}`;
 }
 
 function connectionStatusLine(state: ConfigConnectionState): string {
@@ -2474,6 +2508,10 @@ function isAdmin(ctx: Context, config: AppConfig): boolean {
   return String(ctx.from?.id ?? "") === config.adminTelegramId;
 }
 
+function isPrivateAdmin(ctx: Context, config: AppConfig): boolean {
+  return isAdmin(ctx, config) && ctx.chat?.type === "private" && ctx.chat.id === ctx.from?.id;
+}
+
 function normalizeDisplayName(value: string): string | null {
   const name = value.replace(/\s+/g, " ").trim();
   return name.length >= 1 && name.length <= 40 ? name : null;
@@ -2490,29 +2528,6 @@ function parseFutureDate(value: string, timezone: string): string | null {
   )
     return null;
   return expiryFromDate(value.trim(), timezone);
-}
-
-function encodeDateTarget(target: DateTarget): {
-  code: "i" | "b" | "e";
-  value: string;
-} {
-  if (target.kind === "issue")
-    return { code: "i", value: String(target.userId) };
-  if (target.kind === "bind")
-    return { code: "b", value: `${target.userId}.${target.legacyId}` };
-  return { code: "e", value: target.configId };
-}
-
-function decodeDateTarget(code: string, value: string): DateTarget | null {
-  if (code === "i" && /^\d+$/.test(value))
-    return { kind: "issue", userId: Number(value) };
-  if (code === "b" && /^\d+\.\d+$/.test(value)) {
-    const [userId, legacyId] = value.split(".").map(Number);
-    return { kind: "bind", userId: userId!, legacyId: legacyId! };
-  }
-  if (code === "e" && /^[0-9a-f-]{36}$/.test(value))
-    return { kind: "change", configId: value };
-  return null;
 }
 
 function formatBytes(bytes: number): string {

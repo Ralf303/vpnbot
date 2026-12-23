@@ -123,6 +123,46 @@ describe("AppDatabase с Prisma", () => {
     expect(await db.listVisibleConfigs(user.id, new Date("2026-01-12T00:00:00.000Z"))).toHaveLength(0);
   });
 
+  it("показывает бессрочный OpenVPN без напоминаний и возвращает срок по команде", async () => {
+    const user = await db.upsertUser({ telegramId: "401", firstName: "Иван" });
+    const dated = testConfig(user.id, "permanent", "2026-01-31T20:59:59.999Z");
+    const permanent = { ...dated, expiresAt: null, hiddenAt: null };
+    await db.insertConfig(permanent);
+    const farFuture = new Date("2100-01-01T00:00:00.000Z");
+    expect(await db.listVisibleConfigs(user.id, farFuture)).toMatchObject([permanent]);
+    expect(await db.stats()).toMatchObject({ active: 1, expired: 0 });
+    expect(await db.listReminderCandidates()).toEqual([]);
+    expect(await db.countExtendableConfigs()).toBe(0);
+    expect(await db.extendAllActiveConfigs({ months: 1 })).toBe(0);
+    expect(await db.getConfig(dated.id)).toMatchObject({ expiresAt: null, hiddenAt: null });
+
+    await db.updateExpiry(dated.id, dated.expiresAt, dated.hiddenAt);
+    expect(await db.listVisibleConfigs(user.id, farFuture)).toEqual([]);
+    expect(await db.listReminderCandidates()).toHaveLength(1);
+    await db.updateExpiry(dated.id, null, null);
+    expect(await db.listVisibleConfigs(user.id, farFuture)).toHaveLength(1);
+    await db.markRevoked(dated.id);
+    expect(await db.listVisibleConfigs(user.id)).toEqual([]);
+    expect(await db.stats()).toMatchObject({ active: 0, expired: 0 });
+  });
+
+  it("сохраняет бессрочный доступ OpenVPN при перевыпуске и откате", async () => {
+    const user = await db.upsertUser({ telegramId: "402", firstName: "Ольга" });
+    const original = {
+      ...testConfig(user.id, "permanent-old", "2026-01-01T20:59:59.999Z"),
+      expiresAt: null, hiddenAt: null,
+    };
+    await db.insertConfig(original);
+    const entry = await db.reserveEntryMigration(original, "moscow2");
+    if (!("newClient" in entry)) throw new Error("Не выделен новый клиент");
+    const result = await db.issueReservedEntry(original.id, entry.newClient, async () => Buffer.from("ok"));
+    expect(result.config).toMatchObject({ serverKey: "moscow2", expiresAt: null, hiddenAt: null });
+    await db.restoreClient(original);
+    expect(await db.getConfig(original.id)).toMatchObject({
+      clientName: original.clientName, expiresAt: null, hiddenAt: null,
+    });
+  });
+
   it("убирает из импорта клиентов, которых больше нет на сервере", async () => {
     await db.syncLegacyClients("old", ["first", "second"]);
     expect((await db.listUnassignedLegacyClients("old")).map((item) => item.clientName)).toEqual(["first", "second"]);

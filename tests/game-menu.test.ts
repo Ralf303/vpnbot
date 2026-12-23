@@ -69,6 +69,18 @@ afterEach(() => {
 });
 
 describe("Игровой конфиг · личный кабинет", () => {
+  it("использует обращение на Вы и порядок кнопок OpenVPN", async () => {
+    const h = harness();
+    for (const page of ["wg", "wg|info", "wg|trouble", "wg|help", "wg|list", "wg|card|44",
+      ...["ios","android","windows","macos","linux"].map(device => "wg|help|" + device)]) {
+      await h.callback(page);
+      expect(h.last().text).not.toMatch(/(?<!\p{L})(ты|твой|твоей|тебя|выбери|открой|нажми|включи|пришли|установи)(?!\p{L})/iu);
+    }
+    await h.callback("wg|card|44");
+    expect(h.keys().map((b:any) => b.text)).toEqual(["✏️ Переименовать","📥 Получить файл",
+      "💳 Оплатить или продлить","📖 Как установить","⬅️ Назад","🏠 Главное меню"]);
+  });
+
   it("открывает меню без подписки и предлагает написать владельцу без выдачи файла", async () => {
     const h = harness([]);
     await h.callback("wg");
@@ -80,6 +92,20 @@ describe("Игровой конфиг · личный кабинет", () => {
     expect(h.last().text).toContain("пока нет");
     expect(h.keys()[0].url).toBe(config.contactUrl);
     expect(h.service.download).not.toHaveBeenCalled();
+  });
+
+  it("показывает бессрочный доступ без оплаты и сохраняет выдачу файла и переименование", async () => {
+    const h = harness([row({ expiresAt: null })]);
+    for (const route of ["wg|help", "wg|info", "wg|list"]) {
+      await h.callback(route);
+      expect(h.keys()).toContainEqual(expect.objectContaining({ text: "⬅️ В меню", callback_data: "wg" }));
+    }
+    expect(h.keys()[0].text).toContain("бессрочно");
+    await h.callback("wg|card|44");
+    expect(h.last().text).toContain("Бессрочный доступ");
+    expect(h.last().text).not.toMatch(/Осталось дней|100 ₽/);
+    expect(JSON.stringify(h.keys())).not.toMatch(/Оплатить|продлить/);
+    expect(h.keys().map((b: any) => b.callback_data)).toEqual(expect.arrayContaining(["wg|rename|44", "wg|file|44"]));
   });
 
   it("показывает все пять инструкций и помощь с подключением", async () => {
@@ -120,7 +146,7 @@ describe("Игровой конфиг · личный кабинет", () => {
     expect(h.keys()[0].callback_data).toBe("wg|card|9");
     await h.callback("wg|card|9");
     expect(h.last().text).toContain("Нет данных");
-    expect(h.keys().at(-1).callback_data).toBe("wg|list|1");
+    expect(h.keys().slice(-2).map((b: any) => b.callback_data)).toEqual(["wg|list|1", "m"]);
   });
 
   it("не раскрывает файл при чужом слоте, в чужом чате или при отключённом доступе", async () => {
@@ -201,6 +227,6 @@ describe("Игровой конфиг · личный кабинет", () => {
     vi.stubEnv("WIREGUARD_EMOJI_ID", "777");
     await h.callback("wg");
     expect(h.keys()[0].icon_custom_emoji_id).toBeUndefined();
-    expect(h.keys()[0].text).toContain("🎮");
+    expect(h.keys()[0].text).toBe("🗂 Мои конфиги");
   });
 });

@@ -36,6 +36,20 @@ afterEach(async () => {
   await db.close();
 });
 
+it("retired entry never receives activity or cleanup and old timers cannot disable the current peer", async () => {
+  const active = new GameProfileService({ ...config, retiredEntryKey:"old", entryServerKey:"new",
+    gameSshHost:undefined },servers,db);
+  expect(active.ready).toBe(true);
+  expect(active.pilot).toBe(false);
+  await db.prisma.gameMigration.create({data:{slot:77, retireAt:new Date(0)}});
+  await active.retireDue();
+  await expect(active.activity(false)).rejects.toThrow("отключён");
+  expect(ssh).not.toHaveBeenCalled();
+  await active.download(77);
+  expect(ssh).toHaveBeenCalledTimes(1);
+  expect(ssh).toHaveBeenCalledWith(expect.objectContaining({host:"new.test",command:expect.stringContaining("get 77")}));
+});
+
 it("only invites eligible legacy players after rollout and audience validation", async () => {
   const user = await db.upsertUser({ telegramId: "123", firstName: "Player" });
   await db.setGameEnabled(user.id, true);

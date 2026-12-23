@@ -9,7 +9,8 @@ import { campaignId, pilotSchema } from "./entry-migration.js";
 import { entryInvitation } from "./entry-pilot.js";
 
 export function audience(tx: Prisma.TransactionClient, source: string, now: Date) {
-  const active = { serverKey: source, status: "active" as const, revokedAt: null, expiresAt: { gt: now } };
+  const active = { serverKey: source, status: "active" as const, revokedAt: null,
+    OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] };
   return tx.user.findMany({
     where: { telegramId: { not: null }, configs: { some: active } },
     orderBy: { id: "asc" },
@@ -87,7 +88,7 @@ export class EntryCampaignJob {
       const batch = inviteBatch(row, campaign);
       const active = owner?.id === row.userId && await p.vpnConfig.count({ where: {
         userId: row.userId, serverKey: campaign.source, status: "active", revokedAt: null,
-        expiresAt: { gt: new Date() }, OR: batch.files,
+        AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, { OR: batch.files }],
       } });
       const claim = await p.entryInvite.updateMany({
         where: { token: row.token, state: "queued", nextAt: { lte: now } },
@@ -149,7 +150,7 @@ export class EntryCampaignJob {
         const current = await this.db.getConfig(file.id);
         if (!current || current.serverKey !== campaign.source || current.userId !== row.userId ||
             current.clientName !== file.clientName || current.status !== "active" || current.revokedAt ||
-            Date.parse(current.expiresAt) <= Date.now()) continue;
+            (current.expiresAt !== null && Date.parse(current.expiresAt) <= Date.now())) continue;
         try { await this.service.stageEntry(current); }
         catch { incomplete = true; console.warn("Ожидает перевыпуска при завершении переезда", file.id); }
       }

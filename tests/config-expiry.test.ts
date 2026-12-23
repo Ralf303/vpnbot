@@ -1,5 +1,5 @@
 import { DateTime } from "luxon";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfigService, type VpnOperations } from "../src/config-service.js";
 import type { AppDatabase } from "../src/database.js";
 import type { VpnConfigRecord } from "../src/domain.js";
@@ -24,8 +24,8 @@ function fixture() {
     updateExpiry: vi.fn(async (_id: string, expiresAt: string) => {
       current = { ...current, expiresAt, status: "active", revokedAt: null };
     }),
-    replaceClient: vi.fn(async (_id: string, clientName: string, _key: string, expiresAt: string) => {
-      current = { ...current, clientName, expiresAt, status: "active", revokedAt: null };
+    replaceClient: vi.fn(async (_id: string, clientName: string, serverKey: string, expiresAt: string) => {
+      current = { ...current, clientName, serverKey, expiresAt, status: "active", revokedAt: null };
     }),
   };
   const vpn = {
@@ -36,11 +36,12 @@ function fixture() {
       .mockResolvedValue(Buffer.from("client\nremote vpn.test 443\n")),
   };
   const target = { key: "test" } as VpnServerTarget;
+  const resolveTarget = vi.fn(async (key: string): Promise<VpnServerTarget | null> => ({ ...target, key }));
   const service = new ConfigService(db as unknown as AppDatabase, vpn as unknown as VpnOperations, {
-    resolveTarget: async () => target,
+    resolveTarget,
     usableTargets: async () => [target],
   });
-  return { service, db, vpn, target, initial: current };
+  return { service, db, vpn, target, resolveTarget, initial: current };
 }
 
 describe("renewal after expiration", () => {
@@ -72,5 +73,58 @@ describe("renewal after expiration", () => {
     await service.revoke(initial);
     expect(vpn.revokeClient).toHaveBeenCalledWith(target, "existing");
     await expect(service.changeExpiry(initial, renewed)).rejects.toThrow("Конфиг отозван");
+  });
+});
+
+describe("expired profiles on a retired entry", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("replaces a suspended profile on the successor exactly once, without contacting the retired entry", async () => {
+    vi.stubEnv("VPN_RETIRED_ENTRY_KEY", "test");
+    vi.stubEnv("VPN_REISSUE_SERVER_KEY", "successor");
+    const { service, db, vpn, resolveTarget, initial } = fixture();
+    await db.markExpired(initial.id, false);
+    const result = await service.changeExpiry(initial, renewed);
+    expect(result).toMatchObject({ id: initial.id, serverKey: "successor", expiresAt: renewed, status: "active" });
+    expect(result.clientName).not.toBe(initial.clientName);
+    await service.changeExpiry(initial, renewed);
+    expect(resolveTarget.mock.calls).toEqual([["successor"]]);
+    expect(vpn.createClient).toHaveBeenCalledExactlyOnceWith({ key: "successor" }, result.clientName);
+    expect(vpn.resumeClient).not.toHaveBeenCalled();
+    expect(vpn.revokeClient).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "test", "unavailable"])("fails closed with successor %s", async successor => {
+    vi.stubEnv("VPN_RETIRED_ENTRY_KEY", "test");
+    vi.stubEnv("VPN_REISSUE_SERVER_KEY", successor);
+    const { service, db, vpn, resolveTarget, initial } = fixture();
+    await db.markExpired(initial.id, false);
+    resolveTarget.mockResolvedValue(null);
+    await expect(service.changeExpiry(initial, renewed)).rejects.toThrow();
+    expect(resolveTarget).not.toHaveBeenCalledWith("test");
+    expect(vpn.createClient).not.toHaveBeenCalled();
+    expect(db.replaceClient).not.toHaveBeenCalled();
+    expect(db.updateExpiry).not.toHaveBeenCalled();
+  });
+
+  it("does not replace a profile just because a non-retired server is unavailable", async () => {
+    vi.stubEnv("VPN_RETIRED_ENTRY_KEY", "other");
+    vi.stubEnv("VPN_REISSUE_SERVER_KEY", "successor");
+    const { service, db, vpn, resolveTarget, initial } = fixture();
+    await db.markExpired(initial.id, false);
+    resolveTarget.mockResolvedValueOnce(null);
+    await expect(service.changeExpiry(initial, renewed)).rejects.toThrow("не подключён");
+    expect(resolveTarget.mock.calls).toEqual([["test"]]);
+    expect(vpn.createClient).not.toHaveBeenCalled();
+  });
+
+  it("locally revokes a suspended profile on the retired entry", async () => {
+    vi.stubEnv("VPN_RETIRED_ENTRY_KEY", "test");
+    const { service, db, vpn, resolveTarget, initial } = fixture();
+    await db.markExpired(initial.id, false);
+    await service.revoke(initial);
+    expect(db.markRevoked).toHaveBeenCalledExactlyOnceWith(initial.id);
+    expect(resolveTarget).not.toHaveBeenCalled();
+    expect(vpn.revokeClient).not.toHaveBeenCalled();
   });
 });

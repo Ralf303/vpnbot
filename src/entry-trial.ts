@@ -22,7 +22,7 @@ export async function readEntryTrial(config: VpnConfigRecord): Promise<{ file: B
   if (!block) throw new Error("В тестовом профиле отсутствует сертификат");
   const cert = new X509Certificate(block);
   const now = Date.now();
-  const end = Math.min(Date.parse(cert.validTo), Date.parse(config.expiresAt));
+  const end = Math.min(Date.parse(cert.validTo), config.expiresAt === null ? Infinity : Date.parse(config.expiresAt));
   if (now < Date.parse(cert.validFrom) || now >= end) throw new Error("Тестовый сертификат недействителен");
   return { file, expiresAt: new Date(end).toISOString() };
 }

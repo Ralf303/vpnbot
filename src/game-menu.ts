@@ -28,7 +28,7 @@ function privateUser(ctx: Context, service: GameSubscriptionService): string | u
 }
 
 const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-const back = () => new InlineKeyboard().text("⬅️ Игровой конфиг", "wg");
+const back = () => new InlineKeyboard().text("⬅️ В меню", "wg");
 const openCard = (slot: number) => new InlineKeyboard().text("🎮 Открыть конфиг", `wg|card|${slot}`);
 
 async function show(ctx: Context, text: string, keyboard: InlineKeyboard): Promise<void> {
@@ -49,15 +49,15 @@ async function show(ctx: Context, text: string, keyboard: InlineKeyboard): Promi
 async function showHome(ctx: Context): Promise<void> {
   const text = [
     "🎮 <b>Игровой конфиг · WireGuard</b>",
-    "Здесь можно скачать свой файл, проверить срок подписки и настроить подключение к игре.",
-    `Один игровой конфиг стоит <b>${PRICE}</b>. Срок OpenVPN считается отдельно.`,
+    "Здесь Вы можете получить игровые конфиги, проверить срок их действия и настроить WireGuard.",
+    `💳 Стоимость одного конфига — <b>${PRICE}</b>. Подписка на OpenVPN оплачивается отдельно.`,
   ].join("\n\n");
   const menu = (icon?: string) => {
-    const keys = new InlineKeyboard().text(icon ? "Мои конфиги" : "🎮 Мои конфиги", "wg|list").primary();
+    const keys = new InlineKeyboard().text(icon ? "Мои конфиги" : "🗂 Мои конфиги", "wg|list");
     if (icon) keys.icon(icon);
     return keys.row().text("💡 Что это такое?", "wg|info")
       .row().text("📖 Как установить", "wg|help")
-      .row().text("⬅️ Главное меню", "m");
+      .row().text("🏠 Главное меню", "m");
   };
   const icon = process.env.WIREGUARD_EMOJI_ID?.trim();
   if (icon && /^[1-9]\d{0,19}$/.test(icon)) {
@@ -74,41 +74,41 @@ const devices = {
   ios: {
     label: "🍎 iPhone / iPad", url: "https://apps.apple.com/app/wireguard/id1441195209",
     steps: [
-      "Установи WireGuard из App Store.",
-      "Открой файл в Telegram и нажми «Поделиться». Выбери WireGuard. Если приложения нет в списке, сохрани файл в «Файлы» и открой его через «+» в WireGuard.",
-      "Разреши добавление VPN и включи туннель.",
+      "Установите WireGuard из App Store.",
+      "Откройте файл в Telegram, нажмите «Поделиться» и выберите WireGuard. Если приложения нет в списке, сохраните конфиг в «Файлы» и откройте его через «+» в WireGuard.",
+      "Разрешите добавление VPN и включите туннель.",
     ],
   },
   android: {
     label: "🤖 Android", url: "https://play.google.com/store/apps/details?id=com.wireguard.android",
     steps: [
-      "Установи WireGuard из Google Play.",
-      "Сохрани файл из Telegram в «Загрузки». В WireGuard нажми «+» и выбери импорт из файла или архива.",
-      "Выбери скачанный файл, включи туннель и разреши VPN-подключение.",
+      "Установите WireGuard из Google Play.",
+      "Сохраните файл из Telegram в «Загрузки». В WireGuard нажмите «+» и выберите импорт из файла или архива.",
+      "Выберите скачанный файл, включите туннель и разрешите VPN-подключение.",
     ],
   },
   windows: {
     label: "🪟 Windows", url: "https://www.wireguard.com/install/",
     steps: [
-      "Скачай WireGuard для Windows с официального сайта и запусти установщик.",
-      "Сохрани файл из Telegram. В WireGuard выбери «Импорт туннелей из файла» и открой скачанный файл.",
-      "Выбери добавленный туннель и нажми «Подключить» (Activate).",
+      "Скачайте WireGuard для Windows с официального сайта и запустите установщик.",
+      "Сохраните файл из Telegram. В WireGuard выберите «Импорт туннелей из файла» и откройте скачанный файл.",
+      "Выберите добавленный туннель и нажмите «Подключить» (Activate).",
     ],
   },
   macos: {
     label: "💻 macOS", url: "https://apps.apple.com/app/wireguard/id1451685025",
     steps: [
-      "Установи WireGuard из Mac App Store.",
-      "Сохрани файл из Telegram. Открой WireGuard, нажми «+» и выбери «Import Tunnel(s) from File». Открой скачанный файл.",
-      "Разреши добавление VPN и нажми Activate.",
+      "Установите WireGuard из Mac App Store.",
+      "Сохраните файл из Telegram. Откройте WireGuard, нажмите «+» и выберите «Import Tunnel(s) from File». Откройте скачанный файл.",
+      "Разрешите добавление VPN и нажмите Activate.",
     ],
   },
   linux: {
     label: "🐧 Linux", url: "https://www.wireguard.com/install/",
     steps: [
-      "Установи WireGuard по инструкции для своего дистрибутива.",
-      "Сохрани файл из Telegram. В настройках сети открой VPN, нажми «+» и выбери импорт из файла.",
-      "Выбери файл, сохрани профиль и включи его. Если в системе нет импорта VPN, напиши мне и укажи дистрибутив.",
+      "Установите WireGuard по инструкции для Вашего дистрибутива.",
+      "Сохраните файл из Telegram. В настройках сети откройте VPN, нажмите «+» и выберите импорт из файла.",
+      "Выберите файл, сохраните профиль и включите его. Если импорт недоступен, сообщите администратору название дистрибутива.",
     ],
   },
 };
@@ -118,73 +118,74 @@ function guide(ctx: Context, contact: string, device?: string) {
     const { label, steps, url } = devices[device as keyof typeof devices];
     const text = [
       `<b>WireGuard · ${label}</b>`, "",
-      `1. ${steps[0]}`, "2. В боте открой «Игровой конфиг» → «Мои конфиги», выбери профиль и нажми «Получить файл».",
-      `3. ${steps[1]}`, `4. Отключи другой VPN. ${steps[2]}`, "",
-      "Не пересылай файл <code>.conf</code> другим людям. Он содержит твой личный ключ.",
+      `1. ${steps[0]}`, "2. В боте откройте «Игровой конфиг» → «Мои конфиги», выберите конфиг и нажмите «Получить файл».",
+      `3. ${steps[1]}`, `4. Отключите другой VPN. ${steps[2]}`, "",
+      "Не передавайте файл <code>.conf</code> другим людям. Он содержит Ваш личный ключ.",
     ].join("\n");
     return show(ctx, text, new InlineKeyboard().url("⬇️ Установить WireGuard", url)
-      .row().text("🎮 Мои конфиги", "wg|list")
+      .row().text("🗂 Мои конфиги", "wg|list")
       .row().text("🛟 Не работает", "wg|trouble")
       .row().text("⬅️ Выбрать устройство", "wg|help"));
   }
   const keys = new InlineKeyboard();
   for (const [id, { label }] of Object.entries(devices)) keys.text(label, `wg|help|${id}`).row();
-  return show(ctx, "<b>📖 Как установить WireGuard</b>\n\nВыбери устройство, на котором будешь играть.",
-    keys.text("🛟 Не работает", "wg|trouble").row().url("💬 Написать мне", contact).row().text("⬅️ Игровой конфиг", "wg"));
+  return show(ctx, "📖 Как установить WireGuard\n\nСначала установите официальное приложение WireGuard. Затем получите файл в разделе «Мои конфиги» и импортируйте его в приложение.\n\nВыберите Ваше устройство.",
+    keys.text("🛟 Не работает", "wg|trouble").row().url("💬 Написать администратору", contact).row().text("⬅️ В меню", "wg"));
 }
 
 function active(row: GameRow) {
   return !row.syncAction && row.status === "active" && (row.expiresAt === null || row.expiresAt.getTime() > Date.now());
 }
 
-function status(row: GameRow): string {
-  if (row.syncAction) return "⏳ Обновляется";
-  if (row.status === "suspended") return "⏸ Приостановлен";
-  return active(row) ? "🟢 Активен" : "🔴 Срок истёк";
+function status(row: GameRow): [string, string] {
+  if (row.syncAction) return ["⏳", "Обновляется"];
+  if (row.status === "suspended") return ["⏸", "Приостановлен"];
+  return active(row) ? ["🟢", "Активен"] : ["🔴", "Просрочен"];
 }
 
 function list(ctx: Context, rows: GameRow[], config: AppConfig, requestedPage: number) {
   if (!rows.length) {
-    return show(ctx, `<b>🎮 Мои конфиги</b>\n\nУ тебя пока нет игровых конфигов.\n\nWireGuard · <b>${PRICE}</b>`,
-      new InlineKeyboard().url("💬 Получить игровой конфиг", config.contactUrl).primary().row().text("⬅️ Игровой конфиг", "wg"));
+    return show(ctx, `📭 У Вас пока нет доступных игровых конфигов.\n\nWireGuard · ${PRICE}`,
+      new InlineKeyboard().url("💬 Получить игровой конфиг", config.contactUrl).row().text("⬅️ В меню", "wg"));
   }
   const pages = Math.ceil(rows.length / PAGE_SIZE);
   const page = Math.min(requestedPage, pages - 1);
   const keys = new InlineKeyboard();
   for (const row of rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)) {
     const expiry = row.expiresAt ? formatDate(row.expiresAt.toISOString(), config.timezone) : "бессрочно";
-    keys.text(`${status(row).split(" ")[0]} ${row.displayName} · ${expiry}`, `wg|card|${row.slot}`).row();
+    keys.text(`${status(row)[0]} ${row.displayName} · ${expiry}`, `wg|card|${row.slot}`).row();
   }
-  if (page > 0) keys.text("← Назад", `wg|list|${page - 1}`);
-  if (page < pages - 1) keys.text("Дальше →", `wg|list|${page + 1}`);
+  if (page > 0) keys.text("⬅️", `wg|list|${page - 1}`);
+  if (pages > 1) keys.text(`${page + 1}/${pages}`, `wg|list|${page}`);
+  if (page < pages - 1) keys.text("➡️", `wg|list|${page + 1}`);
   if (pages > 1) keys.row();
-  return show(ctx, "<b>🎮 Мои конфиги</b>\n\nВыбери профиль WireGuard.\n🟢 Активен   🔴 Срок истёк   ⏸ Приостановлен" +
-    (pages > 1 ? `\n\nСтраница ${page + 1} из ${pages}` : ""),
-    keys.url("➕ Ещё один конфиг", config.contactUrl).row().text("⬅️ Игровой конфиг", "wg"));
+  return show(ctx, "🗂 Ваши игровые конфиги\n\n🟢 срок действует\n🔴 срок истёк\n⏸ приостановлен" +
+    (rows.some(r => r.syncAction) ? "\n⏳ обновляется" : "") +
+    `\n\nСтраница ${page + 1} из ${pages} · всего ${rows.length}`,
+    keys.url("➕ Ещё один конфиг", config.contactUrl).row().text("⬅️ В меню", "wg"));
 }
 
 async function card(ctx: Context, row: GameRow, service: GameSubscriptionService, config: AppConfig, page: number) {
   const seen = await service.activity().then(times => times.get(row.slot)).catch(() => undefined);
   const stamp = seen ? DateTime.fromMillis(seen, { zone: config.timezone }).toFormat("dd.MM.yyyy HH:mm") : null;
+  const [icon, state] = status(row);
   const lines = [
-    `🎮 <b>${escape(row.displayName)}</b> · WireGuard`, "",
-    status(row),
-    row.expiresAt ? `📅 Срок до <b>${formatDate(row.expiresAt.toISOString(), config.timezone)}</b>` : "📅 Бессрочный доступ",
+    `🎮 Конфиг · ${escape(row.displayName)}`,
+    `${icon} Статус · ${state}`,
+    stamp ? `🔌 Последнее подключение · ${stamp}` : seen === 0 ? "⚪ Подключений пока не было" : "❔ Нет данных о последнем подключении",
+    row.expiresAt ? `📅 Действует до ${formatDate(row.expiresAt.toISOString(), config.timezone)}` : "📅 Бессрочный доступ",
     ...(row.expiresAt && active(row) ? [`Осталось дней · ${daysUntilExpiry(row.expiresAt.toISOString(), config.timezone)}`] : []),
-    ...(row.syncAction ? ["⏳ Настройки обновляются. Открой карточку через несколько минут."] : []),
-    stamp ? `Последняя связь с сервером · ${stamp}` : seen === 0 ? "Подключений пока не было" : "Нет данных о последнем подключении",
+    ...(row.syncAction ? ["Откройте конфиг через несколько минут."] : []),
   ];
   const keys = new InlineKeyboard();
-  if (active(row)) keys.text("📥 Получить файл", `wg|file|${row.slot}`).primary().row();
-  if (row.slot !== 0) {
-    if (row.expiresAt) {
-      lines.push("", `💳 <b>${PRICE}</b>`, "Для стабильной игры я выделяю дополнительные ресурсы на серверах.");
-      keys.url("💳 Оплатить или продлить", config.contactUrl).row();
-    }
-    keys.text("✏️ Переименовать", `wg|rename|${row.slot}`).row();
+  if (row.slot !== 0) keys.text("✏️ Переименовать", `wg|rename|${row.slot}`).row();
+  if (active(row)) keys.text("📥 Получить файл", `wg|file|${row.slot}`).row();
+  if (row.expiresAt && row.slot !== 0) {
+    lines.push("", `💳 ${PRICE}`);
+    keys.url(active(row) ? "💳 Оплатить или продлить" : "💳 Продлить", config.contactUrl).row();
   }
   return show(ctx, lines.join("\n"), keys.text("📖 Как установить", "wg|help").row()
-    .text("⬅️ Мои конфиги", page ? `wg|list|${page}` : "wg|list"));
+    .text("⬅️ Назад", page ? `wg|list|${page}` : "wg|list").text("🏠 Главное меню", "m"));
 }
 
 export function registerGameMenu(bot: Bot, service: GameSubscriptionService, appConfig: AppConfig): void {
@@ -198,18 +199,18 @@ export function registerGameMenu(bot: Bot, service: GameSubscriptionService, app
       if (data === "wg") return await showHome(ctx);
       if (data === "wg|info") return await show(ctx, [
         "🎮 <b>Зачем нужен игровой конфиг?</b>",
-        "Это отдельный VPN для онлайн-игр. WireGuard передаёт данные по UDP. В игре это может снизить задержку. Итоговый пинг зависит от твоей сети и расположения игрового сервера.",
-        "Для стабильной игры я выделяю дополнительные ресурсы на серверах. Поэтому подписка на один игровой конфиг стоит <b>" + PRICE + "</b>.",
-        "Если хочешь играть с другого устройства, сначала отключи этот конфиг на первом. После игры можешь вернуться к OpenVPN.",
-      ].join("\n\n"), new InlineKeyboard().text("🎮 Мои конфиги", "wg|list").row()
-        .text("📖 Как установить", "wg|help").row().text("⬅️ Игровой конфиг", "wg"));
+        "WireGuard — отдельный VPN для онлайн-игр. Он может снизить задержку. Итоговый пинг зависит от Вашего подключения и расположения игрового сервера.",
+        "Для стабильного соединения во время игры нужны дополнительные ресурсы сервера. Стоимость одного игрового конфига — <b>" + PRICE + "</b>.",
+        "Если Вы хотите играть с другого устройства, сначала отключите этот конфиг на первом. После игры Вы можете вернуться к OpenVPN.",
+      ].join("\n\n"), new InlineKeyboard().text("🗂 Мои конфиги", "wg|list").row()
+        .text("📖 Как установить", "wg|help").row().text("⬅️ В меню", "wg"));
       if (data === "wg|trouble") return await show(ctx, [
         "🛟 <b>Если WireGuard не работает</b>", "",
-        "1. Отключи VPN и проверь, открываются ли сайты.",
-        "2. Проверь срок конфига и отключи этот же профиль на других устройствах.",
-        "3. Оставь включённым только WireGuard. На телефоне попробуй сменить Wi-Fi на мобильную сеть или наоборот.", "",
-        "Если не помогло, напиши мне. Укажи устройство, название игры и время сбоя. Файл и ключи присылать не нужно.",
-      ].join("\n"), new InlineKeyboard().url("💬 Написать мне", appConfig.contactUrl).row().text("⬅️ Как установить", "wg|help"));
+        "1. Отключите VPN и проверьте, открываются ли сайты.",
+        "2. Проверьте срок действия конфига и отключите его на других устройствах.",
+        "3. Включите только WireGuard. На телефоне попробуйте поменять Wi-Fi на мобильную сеть или наоборот.", "",
+        "Если проблема сохранится, напишите администратору. Укажите устройство, название игры и время сбоя. Файл и ключи присылать не нужно.",
+      ].join("\n"), new InlineKeyboard().url("💬 Написать администратору", appConfig.contactUrl).row().text("⬅️ Как установить", "wg|help"));
       if (/^wg\|help(?:\|[a-z]+)?$/.test(data)) return await guide(ctx, appConfig.contactUrl, data.split("|")[2]);
       const page = /^wg\|list(?:\|(\d{1,5}))?$/.exec(data);
       const action = /^wg\|(card|file|rename)\|(0|[1-9]\d{0,8})$/.exec(data);
@@ -225,13 +226,13 @@ export function registerGameMenu(bot: Bot, service: GameSubscriptionService, app
         // Keep the tunnel name ASCII and <= 15 characters, independent of the display label.
         const filename = row.slot === 0 ? "game-msk2.conf" : `game-${row.slot}.conf`;
         await ctx.replyWithDocument(new InputFile(file, filename), {
-          caption: `🎮 WireGuard · ${row.displayName}\n\nПеред подключением отключи другой VPN. Не пересылай файл другим людям. Он содержит твой личный ключ.`,
+          caption: `🎮 Конфиг «${row.displayName}» · WireGuard\n📅 ${row.expiresAt ? "Действует до " + formatDate(row.expiresAt.toISOString(), appConfig.timezone) : "Бессрочный доступ"}\n\nПеред подключением отключите другой VPN. Не передавайте файл другим людям. Он содержит Ваш личный ключ.`,
           reply_markup: new InlineKeyboard().text("📖 Как установить", "wg|help"),
         });
         return;
       }
       if (action[1] === "rename" && row.slot !== 0) {
-        const prompt = await ctx.reply(`✏️ Отправь новое название для «${row.displayName}» одним сообщением до 40 символов. Имя в приложении WireGuard останется прежним.`, {
+        const prompt = await ctx.reply(`✏️ Отправьте новое название для «${row.displayName}». Не более 40 символов. Имя в приложении WireGuard останется прежним.`, {
           reply_markup: new InlineKeyboard().text("Отменить", `wg|card|${row.slot}`),
         });
         renames.set(id, { slot: row.slot, name: row.displayName, createdAt: +row.createdAt,
@@ -240,8 +241,8 @@ export function registerGameMenu(bot: Bot, service: GameSubscriptionService, app
       }
       await card(ctx, row, service, appConfig, Math.floor(index / PAGE_SIZE));
     } catch {
-      await ctx.reply("Не удалось открыть игровой конфиг. Попробуй ещё раз или напиши мне.", {
-        reply_markup: back().row().url("💬 Написать мне", appConfig.contactUrl),
+      await ctx.reply("Не удалось открыть игровой конфиг. Попробуйте ещё раз или напишите администратору.", {
+        reply_markup: back().row().url("💬 Написать администратору", appConfig.contactUrl),
       });
     }
   });
@@ -262,11 +263,11 @@ export async function handleGameRename(ctx: Context, service: GameSubscriptionSe
   clearGameRename(id);
   const name = message.text.trim();
   if (Date.now() >= prompt.deadline) {
-    await ctx.reply("Время для переименования истекло. Открой конфиг ещё раз.", { reply_markup: back() });
+    await ctx.reply("Время для переименования истекло. Откройте конфиг ещё раз.", { reply_markup: back() });
     return true;
   }
   if (!name || name.length > 40 || /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(message.text)) {
-    await ctx.reply("Введи от 1 до 40 символов в одну строку.", {
+    await ctx.reply("Введите от 1 до 40 символов в одну строку.", {
       reply_markup: new InlineKeyboard().text("✏️ Попробовать снова", `wg|rename|${prompt.slot}`).row()
         .text("⬅️ Мои конфиги", "wg|list"),
     });
@@ -275,12 +276,12 @@ export async function handleGameRename(ctx: Context, service: GameSubscriptionSe
   try {
     const row = (await service.listFor(id)).find(r => r.slot === prompt.slot);
     if (!row || row.status === "revoked" || +row.createdAt !== prompt.createdAt || row.displayName !== prompt.name) {
-      await ctx.reply("Данные изменились. Открой конфиг ещё раз.", { reply_markup: back() });
+      await ctx.reply("Данные изменились. Откройте конфиг ещё раз.", { reply_markup: back() });
       return true;
     }
     await service.rename(id, row.slot, name);
   } catch {
-    await ctx.reply("Не удалось изменить название. Открой конфиг ещё раз.", { reply_markup: back() });
+    await ctx.reply("Не удалось изменить название. Откройте конфиг ещё раз.", { reply_markup: back() });
     return true;
   }
   await ctx.reply(`✅ Теперь конфиг называется «${name}».`, { reply_markup: openCard(prompt.slot) });

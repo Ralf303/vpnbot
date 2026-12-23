@@ -55,6 +55,23 @@ afterEach(async () => {
 });
 
 describe("ServerManager", () => {
+  it("исключает архивный сервер из статистики и старых кнопок даже при enabled=true", async () => {
+    const retired = new ServerManager(db, {} as OpenVpnGateway,
+      { ...appConfig, entryServerKey: "moscow2", retiredEntryKey: "srv_1" });
+    for (const key of ["srv_1", "moscow2"]) {
+      await db.prisma.vpnServer.create({data:{
+        key, name:key, host:key + ".test", sshPrivateKey:"test", hostFingerprint:"test", enabled:true,
+      }});
+    }
+    expect((await retired.listServers()).map(s => s.record.key)).toEqual(["moscow2"]);
+    expect((await retired.usableTargets()).map(t => t.key)).toEqual(["moscow2"]);
+    expect(await retired.getServer("srv_1")).toBeNull();
+    expect(await retired.resolveTarget("srv_1")).toBeNull();
+    await expect(retired.bootstrap("srv_1", "test")).rejects.toThrow("архиве");
+    await expect(retired.deleteServer("srv_1", true)).rejects.toThrow();
+    expect(await retired.serverName("srv_1")).toBe("srv_1");
+  });
+
   it("выделяет свободный ключ srv_N и создаёт сервер в статусе pending", async () => {
     await db.createServerPlaceholder({
       key: "srv_3",

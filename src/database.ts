@@ -49,7 +49,8 @@ async function entryDeadline(tx: Prisma.TransactionClient, configId: string) {
 async function lockActiveConfig(tx: Prisma.TransactionClient, id: string) {
   await tx.$queryRaw`SELECT id FROM vpn_configs WHERE id = ${id}::uuid FOR UPDATE`;
   const config = await tx.vpnConfig.findUniqueOrThrow({ where: { id } });
-  if (config.status !== "active" || config.revokedAt || config.expiresAt.getTime() <= Date.now()) {
+  if (config.status !== "active" || config.revokedAt ||
+      (config.expiresAt !== null && config.expiresAt.getTime() <= Date.now())) {
     throw new Error("Срок действия конфига истёк");
   }
   return config;
@@ -62,11 +63,11 @@ function mapConfig(row: VpnConfig): VpnConfigRecord {
     displayName: row.displayName,
     clientName: row.clientName,
     serverKey: row.serverKey,
-    expiresAt: row.expiresAt.toISOString(),
+    expiresAt: row.expiresAt?.toISOString() ?? null,
     status: row.status,
     isLegacy: row.isLegacy,
     revokedAt: row.revokedAt?.toISOString() ?? null,
-    hiddenAt: row.hiddenAt.toISOString(),
+    hiddenAt: row.hiddenAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -103,6 +104,13 @@ function mapServer(row: VpnServer): VpnServerRecord {
   };
 }
 
+function subscriptionDates(expiresAt: string | null, hiddenAt: string | null) {
+  return {
+    expiresAt: expiresAt === null ? null : new Date(expiresAt),
+    hiddenAt: hiddenAt === null ? null : new Date(hiddenAt),
+  };
+}
+
 function configData(config: VpnConfigRecord) {
   return {
     id: config.id,
@@ -110,11 +118,10 @@ function configData(config: VpnConfigRecord) {
     displayName: config.displayName,
     clientName: config.clientName,
     serverKey: config.serverKey,
-    expiresAt: new Date(config.expiresAt),
+    ...subscriptionDates(config.expiresAt, config.hiddenAt),
     status: config.status,
     isLegacy: config.isLegacy,
     revokedAt: config.revokedAt ? new Date(config.revokedAt) : null,
-    hiddenAt: new Date(config.hiddenAt),
     createdAt: new Date(config.createdAt),
     updatedAt: new Date(config.updatedAt),
   };
@@ -456,7 +463,7 @@ export class AppDatabase {
 
   async listVisibleConfigs(userId: number, now = new Date()): Promise<VpnConfigRecord[]> {
     const rows = await this.prisma.vpnConfig.findMany({
-      where: { userId, status: { not: "revoked" }, hiddenAt: { gt: now } },
+      where: { userId, status: { not: "revoked" }, OR: [{ hiddenAt: null }, { hiddenAt: { gt: now } }] },
       orderBy: [{ expiresAt: "desc" }, { createdAt: "desc" }],
     });
     return rows.map(mapConfig);
@@ -472,7 +479,7 @@ export class AppDatabase {
 
   async listReminderCandidates(): Promise<Array<{ config: VpnConfigRecord; user: UserRecord }>> {
     const rows = await this.prisma.vpnConfig.findMany({
-      where: { status: "active" },
+      where: { status: "active", expiresAt: { not: null } },
       include: { user: true },
     });
     return rows.map((row) => ({ config: mapConfig(row), user: mapUser(row.user) }));
@@ -486,12 +493,11 @@ export class AppDatabase {
     await this.prisma.vpnConfig.update({ where: { id }, data: { displayName } });
   }
 
-  async updateExpiry(id: string, expiresAt: string, hiddenAt: string): Promise<void> {
+  async updateExpiry(id: string, expiresAt: string | null, hiddenAt: string | null): Promise<void> {
     await this.prisma.vpnConfig.update({
       where: { id },
       data: {
-        expiresAt: new Date(expiresAt),
-        hiddenAt: new Date(hiddenAt),
+        ...subscriptionDates(expiresAt, hiddenAt),
         status: "active",
         revokedAt: null,
       },
@@ -500,7 +506,7 @@ export class AppDatabase {
 
   async countExtendableConfigs(): Promise<number> {
     return this.prisma.vpnConfig.count({
-      where: { status: "active", revokedAt: null },
+      where: { status: "active", revokedAt: null, expiresAt: { not: null } },
     });
   }
 
@@ -508,16 +514,17 @@ export class AppDatabase {
     period: { days?: number; months?: number; years?: number }
   ): Promise<number> {
     const configs = await this.prisma.vpnConfig.findMany({
-      where: { status: "active", revokedAt: null },
+      where: { status: "active", revokedAt: null, expiresAt: { not: null } },
       select: { id: true, expiresAt: true },
     });
     if (configs.length === 0) return 0;
 
-    await this.prisma.$transaction(
+    const updates = await this.prisma.$transaction(
       configs.map(({ id, expiresAt }) => {
-        const extended = DateTime.fromJSDate(expiresAt, { zone: "utc" }).plus(period);
-        return this.prisma.vpnConfig.update({
-          where: { id },
+        const extended = DateTime.fromJSDate(expiresAt!, { zone: "utc" }).plus(period);
+        // A concurrent switch to permanent access must win over a stale bulk extension.
+        return this.prisma.vpnConfig.updateMany({
+          where: { id, status: "active", revokedAt: null, expiresAt },
           data: {
             expiresAt: extended.toJSDate(),
             hiddenAt: extended.plus({ days: 10 }).toJSDate(),
@@ -525,15 +532,15 @@ export class AppDatabase {
         });
       })
     );
-    return configs.length;
+    return updates.reduce((total, result) => total + result.count, 0);
   }
 
   async replaceClient(
     id: string,
     clientName: string,
     serverKey: ServerKey,
-    expiresAt: string,
-    hiddenAt: string
+    expiresAt: string | null,
+    hiddenAt: string | null
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
       await tx.vpnConfig.update({
@@ -542,8 +549,7 @@ export class AppDatabase {
           clientName,
           serverKey,
           isLegacy: false,
-          expiresAt: new Date(expiresAt),
-          hiddenAt: new Date(hiddenAt),
+          ...subscriptionDates(expiresAt, hiddenAt),
           status: "active",
           revokedAt: null,
         },
@@ -605,8 +611,8 @@ export class AppDatabase {
     id: string,
     clientName: string,
     serverKey: ServerKey,
-    expiresAt: string,
-    hiddenAt: string,
+    expiresAt: string | null,
+    hiddenAt: string | null,
     previousServerKey: ServerKey,
     previousClientName: string,
     scheduledAt: string
@@ -618,8 +624,7 @@ export class AppDatabase {
           clientName,
           serverKey,
           isLegacy: false,
-          expiresAt: new Date(expiresAt),
-          hiddenAt: new Date(hiddenAt),
+          ...subscriptionDates(expiresAt, hiddenAt),
           status: "active",
           revokedAt: null,
         },
@@ -678,8 +683,7 @@ export class AppDatabase {
           clientName: config.clientName,
           serverKey: config.serverKey,
           isLegacy: config.isLegacy,
-          expiresAt: new Date(config.expiresAt),
-          hiddenAt: new Date(config.hiddenAt),
+          ...subscriptionDates(config.expiresAt, config.hiddenAt),
           status: config.status,
           revokedAt: config.revokedAt ? new Date(config.revokedAt) : null,
         },
@@ -787,10 +791,10 @@ export class AppDatabase {
     return result;
   }
 
-  async updateInactiveExpiry(id: string, expiresAt: string, hiddenAt: string): Promise<void> {
+  async updateInactiveExpiry(id: string, expiresAt: string | null, hiddenAt: string | null): Promise<void> {
     await this.prisma.vpnConfig.update({
       where: { id },
-      data: { expiresAt: new Date(expiresAt), hiddenAt: new Date(hiddenAt) },
+      data: subscriptionDates(expiresAt, hiddenAt),
     });
   }
 
@@ -890,7 +894,7 @@ export class AppDatabase {
           },
         }),
         this.prisma.vpnConfig.count({
-          where: { status: "active", expiresAt: { gt: now } },
+          where: { status: "active", OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
         }),
         this.prisma.vpnConfig.count({
           where: {

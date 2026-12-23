@@ -13,11 +13,12 @@ export class GameProfileService {
   ) {}
 
   get ready(): boolean {
+    if (this.config.retiredEntryKey) return Boolean(process.env.GAME_NEW_SERVER_KEY);
     return Boolean(this.config.entryServerKey && this.config.gameSshHost);
   }
 
   get pilot(): boolean {
-    return Boolean(process.env.GAME_NEW_SERVER_KEY) &&
+    return !this.config.retiredEntryKey && Boolean(process.env.GAME_NEW_SERVER_KEY) &&
       ["pilot", "all"].includes(process.env.GAME_MIGRATION_MODE ?? "");
   }
 
@@ -58,6 +59,7 @@ export class GameProfileService {
   }
 
   async retireDue(now = new Date()): Promise<void> {
+    if (this.config.retiredEntryKey) return;
     const due = await this.db.prisma.gameMigration.findMany({ where: { retireAt: { lte: now } } });
     for (const { slot } of due) {
       try {
@@ -75,7 +77,7 @@ export class GameProfileService {
   }
 
   async enable(userId: number): Promise<Buffer> {
-    if (!this.rollout) return this.execute("enable", userId);
+    if (!this.rollout && !this.config.retiredEntryKey) return this.execute("enable", userId);
     return this.locked(userId, async tx => {
       const file = await this.execute("enable", userId, true);
       await tx.gameMigration.upsert({ where: { slot: userId }, create: { slot: userId }, update: {} });
@@ -84,6 +86,7 @@ export class GameProfileService {
   }
 
   async download(userId: number): Promise<Buffer> {
+    if (this.config.retiredEntryKey) return this.execute("get", userId, true);
     const migrated = await this.db.prisma.gameMigration.findUnique({ where: { slot: userId } });
     return this.execute("get", userId, Boolean(migrated));
   }
@@ -91,8 +94,8 @@ export class GameProfileService {
   async disable(userId: number): Promise<void> {
     await this.locked(userId, async tx => {
       const row = await tx.gameMigration.findUnique({ where: { slot: userId } });
-      if (row || this.rollout) await this.execute("disable", userId, true);
-      if (!row || row.retireAt) await this.execute("disable", userId);
+      if (row || this.rollout || this.config.retiredEntryKey) await this.execute("disable", userId, true);
+      if (!this.config.retiredEntryKey && (!row || row.retireAt)) await this.execute("disable", userId);
       if (row) await tx.gameMigration.delete({ where: { slot: userId } });
     });
   }
@@ -118,6 +121,7 @@ export class GameProfileService {
 
   private async execute(action: "enable" | "get" | "disable" | "forget-admin" | "activity" | "resume" | "suspend" | "inventory", userId: number, next = false): Promise<Buffer> {
     if (!Number.isSafeInteger(userId) || userId < 0) throw new Error("Некорректный пользователь");
+    if (!next && this.config.retiredEntryKey) throw new Error("Старый игровой вход отключён");
     const key = next ? process.env.GAME_NEW_SERVER_KEY : this.config.entryServerKey;
     if (!key) throw new Error("Игровой профиль не настроен");
     const target = await this.servers.resolveTarget(key);

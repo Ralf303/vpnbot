@@ -57,6 +57,7 @@ describe("Уведомления WireGuard", () => {
       { slot: 6, userId, displayName: "Вручную", expiresAt: expiry(1), status: "suspended" },
       { slot: 7, userId, displayName: "Удалён", expiresAt: expiry(3), status: "revoked" },
       { slot: 8, userId, displayName: "В обработке", expiresAt: expiry(1), syncAction: "enable" },
+      { slot: 9, userId, displayName: "Бессрочный", expiresAt: null, issued: true },
     ] });
     await Promise.all([job.run(now.minus({ hours: 1 })),
       new GameNotices(bot, db, config).run(now.minus({ hours: 1 }))]);
@@ -73,7 +74,7 @@ describe("Уведомления WireGuard", () => {
     expect(text).toContain("Ноутбук» — через 2 дня");
     expect(text).toContain("Не переехал» — через 3 дня");
     expect(text).toContain("100 ₽ в месяц за конфиг");
-    expect(text).not.toMatch(/Без срока|Ещё рано|Вручную|Удалён|В обработке/);
+    expect(text).not.toMatch(/Без срока|Бессрочный|Ещё рано|Вручную|Удалён|В обработке/);
     expect(sendMessage).toHaveBeenCalledWith("200", text, { reply_markup: {
       inline_keyboard: [[{ text: "💬 Сообщить об оплате", url: config.contactUrl }]],
     } });

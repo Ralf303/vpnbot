@@ -6,7 +6,7 @@ import type { ConfigService } from "./config-service.js";
 import { entryPilot, pilotSchema, campaignId, type EntryPilot } from "./entry-migration.js";
 import { labeledVpnFileName } from "./file-name.js";
 import { recordDelivery } from "./migration-stats.js";
-import { formatDate, isExpired } from "./time.js";
+import { formatValidity, isExpired } from "./time.js";
 
 function deadlineLabel(batch: EntryPilot) {
   return DateTime.fromISO(batch.until, {zone:"Europe/Moscow"}).setLocale("ru")
@@ -65,7 +65,7 @@ export async function deliverEntryBatch(db: AppDatabase, service: EntryService, 
       if (next.config.userId !== batch.userId || next.config.serverKey !== batch.target ||
           next.revokeAt.getTime() !== Date.parse(batch.until)) throw new Error("Unexpected transition");
       const caption = "🔐 " + (index + 1) + "/" + batch.files.length + " · " + next.config.displayName +
-        "\nНовая Москва · до " + formatDate(next.config.expiresAt, "Europe/Moscow");
+        "\nНовая Москва · " + formatValidity(next.config.expiresAt, "Europe/Moscow");
       await send(new InputFile(next.file, labeledVpnFileName(next.config.displayName, next.config.clientName)), caption);
       await db.markNotificationsSent([{configId: original.id, kind}], day);
       await recordDelivery(db, next.config);

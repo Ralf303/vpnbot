@@ -14,6 +14,7 @@ const schema = z.object({
   ADMIN_TELEGRAM_ID: z.string().regex(/^\d+$/),
   ADMIN_VK_ID: optionalString.pipe(z.string().regex(/^\d+$/).optional()),
   VPN_ENTRY_SERVER_KEY: optionalString.pipe(z.string().regex(/^[A-Za-z0-9_-]{1,32}$/).optional()),
+  VPN_RETIRED_ENTRY_KEY: optionalString.pipe(z.string().regex(/^[A-Za-z0-9_-]{1,32}$/).optional()),
   CONTACT_URL: z.string().url().default("https://t.me/ralfy"),
   DATABASE_URL: z.string().url().startsWith("postgresql://"),
   TIMEZONE: z.string().default("Europe/Moscow"),
@@ -78,6 +79,7 @@ export interface AppConfig {
   adminTelegramId: string;
   adminVkId?: string | undefined;
   entryServerKey?: string | undefined;
+  retiredEntryKey?: string | undefined;
   contactUrl: string;
   databaseUrl: string;
   timezone: string;
@@ -140,6 +142,10 @@ function serverFromEnv(
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = schema.parse(env);
+  if (parsed.VPN_RETIRED_ENTRY_KEY &&
+      [parsed.VPN_ENTRY_SERVER_KEY, env.VPN_REISSUE_SERVER_KEY, env.GAME_NEW_SERVER_KEY].includes(parsed.VPN_RETIRED_ENTRY_KEY)) {
+    throw new Error("Сервер из архива нельзя использовать для выдачи конфигов");
+  }
   const directSshServerKeys = new Set(
     parsed.VPN_DIRECT_SSH_SERVER_KEYS
       ?.split(",")
@@ -216,6 +222,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     adminTelegramId: parsed.ADMIN_TELEGRAM_ID,
     adminVkId: parsed.ADMIN_VK_ID,
     entryServerKey: parsed.VPN_ENTRY_SERVER_KEY,
+    retiredEntryKey: parsed.VPN_RETIRED_ENTRY_KEY,
     contactUrl: parsed.CONTACT_URL,
     databaseUrl: parsed.DATABASE_URL,
     timezone: parsed.TIMEZONE,

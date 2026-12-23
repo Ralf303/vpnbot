@@ -20,11 +20,11 @@ function harness() {
     userId: 55, slot: 73, displayName: "Сим <&>", status: "active",
     expiresAt: new Date("2099-01-31T20:59:59.999Z"), createdAt: new Date("2026-02-01"),
   };
-  const stats = { users: 6, total: 10, active: 7, expired: 1, suspended: 2, recent: null, monthly: 500, free: 238, soon: 1, eligible: 5 };
+  const stats = { users: 6, total: 10, active: 7, permanent: 2, expired: 1, suspended: 2, recent: null, monthly: 500, free: 238, soon: 1, eligible: 5 };
   const mock = {
     list: vi.fn(async () => [row]), get: vi.fn(async (slot: number) => slot === row.slot ? { ...row } : null),
     change: vi.fn(async (_slot: number, _action: string, _value: string, _key: string) => row),
-    create: vi.fn(async (_id: number, _name: string, _date: Date, _key: string) => row),
+    create: vi.fn(async (_id: number, _name: string, _date: Date | null, _key: string) => row),
     stats: vi.fn(async () => stats), activity: vi.fn(async () => new Map([[73, 100000]])),
     extendAll: vi.fn(async (_days: number, _key: string) => 5),
   };
@@ -87,7 +87,7 @@ describe("WireGuard admin", () => {
     await h.press("wgac|0");
     expect(h.last().text).toContain("только просмотр");
     expect(h.last().text).toContain("Бессрочно");
-    expect(h.last().reply_markup?.inline_keyboard.flat().map(b => b.callback_data)).toEqual(["wgac|0", "wga|55", "au|55"]);
+    expect(h.last().reply_markup?.inline_keyboard.flat().map(b => b.callback_data)).toEqual(["wgac|0", "wga|55", "au|55", "a"]);
     expect(h.mock.change).not.toHaveBeenCalled();
   });
 
@@ -104,12 +104,20 @@ describe("WireGuard admin", () => {
     const h = harness();
     h.mock.activity.mockRejectedValueOnce(new Error("unavailable"));
     await h.press("wga|55");
+    expect(h.last().text).toContain("выберите конфиг");
     expect(h.button("К пользователю")).toBe("au|55");
     expect(h.button("Сим")).toBe("wgac|73");
     await h.press("wgac|73");
     expect(h.last().text).toContain("@owner&lt;&amp;&gt;");
     expect(h.last().text).toContain("Сим &lt;&amp;&gt;");
     expect(h.last().text).toContain("нет данных");
+    expect(h.last().reply_markup?.inline_keyboard.map(r => r.map(b => b.text))).toEqual([
+      ["📅 Изменить срок", "+1 месяц"],
+      ["✏️ Переименовать", "⏸ Приостановить"],
+      ["⛔ Отозвать"],
+      ["🔄 Обновить", "🎮 Все игровые"],
+      ["👤 К пользователю", "🛠 Админ-панель"],
+    ]);
     await h.press(h.button("+1 месяц"));
     expect(h.last().text).toContain("28.02.2099");
     expect(h.mock.change).not.toHaveBeenCalled();
@@ -122,26 +130,73 @@ describe("WireGuard admin", () => {
     expect(h.mock.change).toHaveBeenCalledWith(73, "extend", "1m", expect.stringMatching(/^tg:wg:.{16}$/));
   });
 
+  it("shows a renewal button and a permanent option for expired profiles", async () => {
+    const h = harness();
+    h.row.status = "expired";
+    await h.press("wgac|73");
+    await h.press(h.button("💳 Продлить"));
+    expect(h.button("♾ Бессрочно")).toContain("|permanent");
+    expect(h.button("⬅️ Назад")).toBe("wgac|73");
+  });
+
   it("creates a named profile with an exact local expiry after confirmation", async () => {
     const h = harness();
     h.mock.list.mockResolvedValueOnce([]);
     await h.press("wga|55");
     expect(h.last().text).toContain("пока нет");
     await h.press(h.button("Выдать"));
+    expect(h.last().text).toContain("Отправьте название");
     await h.say("Чужой ввод", 201);
     await h.say("две\nстроки");
     expect(h.last().text).toContain("от 1 до 40");
     await h.say("  Гонки  ");
-    await h.press(h.button("Точная дата"));
+    await h.press(h.button("📅 Указать дату"));
+    expect(h.last().text).toContain("Отправьте дату");
     await h.say("31.02.2099");
-    expect(h.last().text).toContain("ДД.ММ.ГГГГ");
-    await h.say("01.02.2099");
+    expect(h.last().text).toContain("ГГГГ-ММ-ДД");
+    await h.say("2099-02-01");
     expect(h.mock.create).not.toHaveBeenCalled();
     const ok = h.button("Подтвердить");
     await h.press(ok);
     await h.press(ok);
     expect(h.mock.create).toHaveBeenCalledTimes(1);
     expect(h.mock.create).toHaveBeenCalledWith(55, "Гонки", new Date("2099-02-01T20:59:59.999Z"), expect.any(String));
+  });
+
+  it("requires confirmation for an indefinite grant on both new and existing profiles", async () => {
+    const h = harness();
+    await h.press("wgax|new|55");
+    await h.say("Руль");
+    await h.press(h.button("Бессрочно"));
+    expect(h.last().text).toContain("бессрочно");
+    expect(h.mock.create).not.toHaveBeenCalled();
+    const ok = h.button("Подтвердить");
+    await h.press(ok);
+    await h.press(ok);
+    expect(h.mock.create).toHaveBeenCalledExactlyOnceWith(55, "Руль", null, expect.any(String));
+    await h.press("wgax|period|73");
+    await h.press(h.button("Бессрочно"));
+    expect(h.mock.change).not.toHaveBeenCalled();
+    await h.press(h.button("Подтвердить"));
+    expect(h.mock.change).toHaveBeenCalledExactlyOnceWith(73, "permanent", "", expect.any(String));
+  });
+
+  it("allows explicit conversion of permanent access back to a dated plan", async () => {
+    const h = harness();
+    h.row.expiresAt = null;
+    await h.press("wgac|73");
+    expect(h.last().text).toContain("Бессрочно");
+    expect(h.last().reply_markup?.inline_keyboard.flat().some(b => b.text.includes("+1 месяц"))).toBe(false);
+    await h.press(h.button("Изменить срок"));
+    expect(h.last().text).toContain("сегодня");
+    await h.press(h.button("1 месяц"));
+    await h.press(h.button("Подтвердить"));
+    expect(h.mock.change).toHaveBeenCalledExactlyOnceWith(73, "extend", "1m", expect.any(String));
+    await h.press(h.button("Изменить срок"));
+    await h.press(h.button("Указать дату"));
+    await h.say("15.12.2099");
+    await h.press(h.button("Подтвердить"));
+    expect(h.mock.change).toHaveBeenLastCalledWith(73, "date", "2099-12-15", expect.any(String));
   });
 
   it("supports both exact dates and custom durations without mixing them up", async () => {
@@ -153,7 +208,7 @@ describe("WireGuard admin", () => {
     await h.press(h.button("Подтвердить"));
     expect(h.mock.change).toHaveBeenLastCalledWith(73, "extend", "12d", expect.any(String));
     await h.press(h.button("Изменить срок"));
-    await h.press(h.button("Точная дата"));
+    await h.press(h.button("Указать дату"));
     await h.say("15.12.2099");
     await h.press(h.button("Подтвердить"));
     expect(h.mock.change).toHaveBeenLastCalledWith(73, "date", "2099-12-15", expect.any(String));
@@ -170,6 +225,7 @@ describe("WireGuard admin", () => {
     expect(h.button("Профиль #9")).toBe("wgac|73");
     await h.press(h.button("Профиль #9"));
     await h.press(h.button("Переименовать"));
+    expect(h.last().text).toContain("Отправьте новое название");
     await h.say(" <Профиль> & 9 ");
     expect(h.last().text).toContain("&lt;Профиль&gt; &amp; 9");
     await h.press(h.button("Подтвердить"));
@@ -180,7 +236,7 @@ describe("WireGuard admin", () => {
     const h = harness();
     if (action === "resume") h.row.status = "suspended";
     await h.press("wgax|" + action + "|73");
-    const label = action === "revoke" ? "навсегда" : "Подтвердить";
+    const label = action === "revoke" ? "⛔ Подтвердить отзыв" : "Подтвердить";
     const old = h.button(label);
     await h.press(h.button("Отмена"));
     await h.press("wgax|" + action + "|73");
@@ -221,6 +277,7 @@ describe("WireGuard admin", () => {
     const h = harness();
     await h.press("wgstats");
     expect(h.last().text).toContain("Потенциал");
+    expect(h.last().text).toContain("бессрочно   <b>2</b>");
     expect(h.last().text).toContain("500 ₽");
     expect(h.last().text).toContain("нет данных");
     await h.press(h.button("Продлить активные"));

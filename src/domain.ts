@@ -18,11 +18,11 @@ export interface VpnConfigRecord {
   displayName: string;
   clientName: string;
   serverKey: ServerKey;
-  expiresAt: string;
+  expiresAt: string | null;
   status: ConfigStatus;
   isLegacy: boolean;
   revokedAt: string | null;
-  hiddenAt: string;
+  hiddenAt: string | null;
   createdAt: string;
   updatedAt: string;
 }

@@ -148,7 +148,7 @@ describe("WireGuard subscription migration", () => {
     host.control.mockClear();
     await expect(service.download("200", 0)).rejects.toThrow();
     await expect(service.rename("100", 0, "x")).rejects.toThrow();
-    for (const action of ["extend", "date", "suspend", "resume", "rename", "revoke"] as const) {
+    for (const action of ["extend", "date", "permanent", "suspend", "resume", "rename", "revoke"] as const) {
       await expect(service.change(0, action, "1m", action)).rejects.toThrow();
     }
     await expect(service.sync(0)).rejects.toThrow();
@@ -179,6 +179,48 @@ describe("WireGuard subscription migration", () => {
 });
 
 describe("WireGuard subscription lifecycle", () => {
+  it("counts permanent profiles as active while excluding them from billing, extensions and expiry", async () => {
+    await service.importExisting(true);
+    const { slot } = await service.create(userId, "A", null, "permanent-create");
+    const file = await service.download("200", slot);
+    host.seen.set(slot, Date.now());
+    expect(await service.stats()).toMatchObject({ active: 1, permanent: 1, eligible: 0, monthly: 0, soon: 0, recent: 1 });
+    expect(await service.extendAll(30, "bonus")).toBe(0);
+    await restart().reconcile(new Date("2100-01-01"));
+    expect(await service.get(slot)).toMatchObject({ expiresAt: null, status: "active" });
+    await service.change(slot, "rename", "Бессрочный", "rename");
+    await service.change(slot, "suspend", "", "pause");
+    await expect(service.download("200", slot)).rejects.toThrow();
+    await service.change(slot, "resume", "", "resume");
+    expect(await service.download("200", slot)).toEqual(file);
+    await service.change(slot, "revoke", "", "revoke");
+    expect(host.peers.has(slot)).toBe(false);
+    await expect(service.change(slot, "permanent", "", "reopen")).rejects.toThrow();
+    await expect(db.prisma.gameProfile.update({ where: { slot: 0 }, data: { expiresAt: paidUntil } })).rejects.toThrow();
+  });
+
+  it("sets and clears permanent access while preserving both files and manual pauses", async () => {
+    await service.importExisting(true);
+    const { slot } = await service.create(userId, "A", paidUntil, "profile");
+    const file = await service.download("200", slot);
+    await service.change(slot, "suspend", "", "pause");
+    await service.change(slot, "permanent", "", "no-date");
+    expect(await service.get(slot)).toMatchObject({ expiresAt: null, status: "suspended" });
+    expect(host.peers.get(slot)?.suspended).toBe(true);
+    await service.change(slot, "extend", "1m", "from-today");
+    expect(await service.get(slot)).toMatchObject({ expiresAt: paidUntil, status: "suspended" });
+    await service.change(slot, "resume", "", "resume");
+    vi.setSystemTime(new Date(+paidUntil + day));
+    await service.reconcile();
+    expect((await service.get(slot))?.status).toBe("expired");
+    await service.change(slot, "permanent", "", "reactivate");
+    expect(await service.get(slot)).toMatchObject({ expiresAt: null, status: "active" });
+    expect(await service.download("200", slot)).toEqual(file);
+    await service.change(slot, "date", "2037-02-28", "exact");
+    expect((await service.get(slot))?.expiresAt).toEqual(nextMonth);
+    expect(await service.stats()).toMatchObject({ active: 1, permanent: 0, eligible: 1, monthly: 100 });
+  });
+
   it("issues multiple slots per owner, handles duplicated actions and rejects another user's access", async () => {
     await service.importExisting(true);
     const [a, again] = await Promise.all([service.create(userId, "A", paidUntil, "a"), restart().create(userId, "A", paidUntil, "a")]);

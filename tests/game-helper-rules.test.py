@@ -95,6 +95,14 @@ class ProfileAccessTest(unittest.TestCase):
         self.initial = self.conf.read_text()
         self.profile = helper.state_path(2)
 
+    def test_missing_endpoint_never_issues_a_legacy_profile(self):
+        for configured in (False, True):
+            self.entry.write_text("")
+            with patch.object(helper, "NEW_ENTRY", configured), self.assertRaisesRegex(RuntimeError, "endpoint"):
+                self.invoke("enable", 999999998)
+            self.assertFalse(helper.state_path(999999998).exists())
+            self.assertEqual(self.conf.read_text(), self.initial)
+
     def register(self, slot, public, address):
         helper.state_path(slot).write_text(json.dumps({
             "address": address, "public_key": public, "profile": "secret-" + public

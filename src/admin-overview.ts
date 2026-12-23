@@ -33,7 +33,8 @@ export async function adminOverview(db: AppDatabase, snapshot: Promise<Snapshot>
     "Активные конфиги   <b>" + stats.active + "</b>   ·   Истекли   <b>" + stats.expired + "</b>",
     "",
     "<b>Онлайн сейчас</b>",
-    "Новая Москва   <b>" + (s.newLive?.size ?? "—") + "</b>   ·   Старая   <b>" + (s.oldLive?.size ?? "—") + "</b>",
+    s.retired ? "Москва   <b>" + (s.newLive?.size ?? "—") + "</b>" :
+      "Новая Москва   <b>" + (s.newLive?.size ?? "—") + "</b>   ·   Старая   <b>" + (s.oldLive?.size ?? "—") + "</b>",
     "",
     "<blockquote><b>Трафик за 7 дней</b>   ·   " + gb(week.reduce((a,b) => a+b, 0)),
     "<code>" + chart + "</code>   ·   Сегодня " + gb(week[6]!),

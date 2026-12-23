@@ -322,8 +322,10 @@ def main():
             sys.stdout.write(state["profile"])
             return
         occupied = {state["address"] for _, state in profiles()}
-        subnet = "10.220.0" if NEW_ENTRY else "10.219.0"
-        endpoint = ENTRY.read_text().strip() if NEW_ENTRY else "77.91.93.234:51823"
+        # An absent endpoint must not produce a client for the retired entry.
+        if not NEW_ENTRY or not (endpoint := ENTRY.read_text().strip()):
+            raise RuntimeError("gaming endpoint is not configured")
+        subnet = "10.220.0"
         address = next((f"{subnet}.{i}" for i in POOL
                         if f"{subnet}.{i}" not in occupied), None)
         if not address:

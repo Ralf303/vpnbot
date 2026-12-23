@@ -11,7 +11,7 @@ type Tx = Prisma.TransactionClient;
 type Gateway = Pick<GameProfileService, "control" | "activity">;
 export type GameRow = Omit<GameProfile, "updatedAt" | "issued" | "syncAction"> &
   Partial<Pick<GameProfile, "issued" | "syncAction">>;
-type Action = "extend" | "date" | "suspend" | "resume" | "revoke" | "rename";
+type Action = "extend" | "date" | "permanent" | "suspend" | "resume" | "revoke" | "rename";
 const inventory = z.object({
   capacity: z.number().int().positive(),
   profiles: z.array(z.object({slot: z.number().int().nonnegative(), active: z.boolean(), suspended: z.boolean()})),
@@ -149,7 +149,7 @@ export class GameSubscriptionService {
     },txOptions);
   }
 
-  async create(userId:number,name:string,expiresAt:Date,requestId:string) {
+  async create(userId:number,name:string,expiresAt:Date|null,requestId:string) {
     const slot = await this.db.prisma.$transaction(async tx=>{
       await mutations(tx);
       const existing = await tx.gameEvent.findUnique({where:{requestId}});
@@ -158,7 +158,7 @@ export class GameSubscriptionService {
         if (previous.userId!==userId) throw Error("Другой владелец");
         return previous.slot;
       }
-      if (existing || !requestId || !(expiresAt.getTime()>Date.now())) throw Error("Неверные данные");
+      if (existing || !requestId || (expiresAt!==null && !(expiresAt.getTime()>Date.now()))) throw Error("Неверные данные");
       const count = await tx.gameProfile.count({where:{OR:[{status:{not:"revoked"}},{syncAction:"disable"}]}});
       if (count>=252) throw Error("Нет свободных адресов");
       const row = await tx.gameProfile.create({data:{userId,displayName:label(name),expiresAt,syncAction:"enable"}});
@@ -179,14 +179,20 @@ export class GameSubscriptionService {
         throw Error("Повторная операция");
       }
       const row = await tx.gameProfile.findUniqueOrThrow({where:{slot}});
-      if (row.status==="revoked" || !row.expiresAt || (row.syncAction && action!=="revoke")) throw Error("Профиль недоступен");
+      if (row.status==="revoked" || (row.syncAction && action!=="revoke")) throw Error("Профиль недоступен");
       const data: Prisma.GameProfileUpdateInput = {};
       const zone = this.config.timezone;
-      if (action==="date" || action==="extend") {
-        const period = massExtensionPeriod(value);
-        if (action==="extend" && !period) throw Error("Недопустимый срок");
-        data.expiresAt = expiry(action==="extend" ?
-          extendedExpiryDate(row.expiresAt.toISOString(),period!.duration,zone) : value,zone);
+      if (action==="date" || action==="extend" || action==="permanent") {
+        if (action==="permanent") {
+          data.expiresAt = null;
+        } else if (action==="extend") {
+          const period = massExtensionPeriod(value);
+          if (!period) throw Error("Недопустимый срок");
+          const from = row.expiresAt ?? new Date();
+          data.expiresAt = expiry(extendedExpiryDate(from.toISOString(),period.duration,zone),zone);
+        } else {
+          data.expiresAt = expiry(value,zone);
+        }
         if (row.status==="expired") {
           data.status="active";
           if (row.issued) data.syncAction="resume";
@@ -194,7 +200,7 @@ export class GameSubscriptionService {
       } else if (action==="suspend" && row.status==="active") {
         data.status="suspended";
         if (row.issued) data.syncAction="suspend";
-      } else if (action==="resume" && row.status==="suspended" && row.expiresAt.getTime()>Date.now()) {
+      } else if (action==="resume" && row.status==="suspended" && (!row.expiresAt || row.expiresAt.getTime()>Date.now())) {
         data.status="active";
         if (row.issued) data.syncAction="resume";
       } else if (action==="revoke") {
@@ -239,13 +245,14 @@ export class GameSubscriptionService {
       this.db.prisma.gameProfile.findMany({where:{slot:{gt:0},status:{not:"revoked"}}}),
       this.activity().catch(()=>null),this.inventory().catch(()=>null),
     ]);
-    const active = rows.filter(r=>r.status==="active" && r.expiresAt && r.expiresAt.getTime()>Date.now() && !r.syncAction);
-    const eligible = active.length;
+    const active = rows.filter(r=>r.status==="active" && (!r.expiresAt || r.expiresAt.getTime()>Date.now()) && !r.syncAction);
+    const eligible = active.filter(r=>r.expiresAt!==null).length;
     return {
-      users:new Set(rows.map(r=>r.userId)).size, total:rows.length, active:eligible, eligible,
+      users:new Set(rows.map(r=>r.userId)).size, total:rows.length, active:active.length, eligible,
+      permanent:active.length-eligible,
       expired:rows.filter(r=>r.status==="expired" || (r.status==="active" && r.expiresAt && +r.expiresAt<=Date.now())).length,
       suspended:rows.filter(r=>r.status==="suspended").length,
-      soon:active.filter(r=>daysUntilExpiry(r.expiresAt!.toISOString(),this.config.timezone)<=3).length,
+      soon:active.filter(r=>r.expiresAt && daysUntilExpiry(r.expiresAt.toISOString(),this.config.timezone)<=3).length,
       recent:times ? active.filter(r=>(times.get(r.slot)??0)>Date.now()-180000).length : null,
       monthly:eligible*100,free:info ? info.capacity-new Set([...rows.map(r=>r.slot),...info.profiles.map(r=>r.slot)]).size : null
     };

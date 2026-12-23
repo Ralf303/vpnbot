@@ -11,7 +11,7 @@ import type { EgressService } from "./egress-service.js";
 import type { GameSubscriptionService } from "./game-subscription.js";
 import type { GameProfileService } from "./game-profile-service.js";
 import { EgressAdmin, type EmergencyReply } from "./egress-admin.js";
-import { formatDate, isExpired } from "./time.js";
+import { formatValidity, isExpired } from "./time.js";
 import type { TrafficService } from "./traffic-service.js";
 import {
   VkApiClient,
@@ -489,7 +489,7 @@ export class VkBot {
       message: [
         `🔐 ${config.displayName}`,
         `Статус: ${active ? "🟢 действует" : "🔴 срок истёк"}`,
-        `Действует до: ${formatDate(config.expiresAt, this.timezone)}`,
+        `Действует ${formatValidity(config.expiresAt, this.timezone)}`,
         `Сервер: ${serverName}`,
         `Подключений сейчас: ${traffic.liveAvailable ? traffic.activeConnections : "нет данных"}`,
         `Трафик: ${formatBytes(traffic.totalBytes)}`,
@@ -513,7 +513,7 @@ export class VkBot {
         peerId,
         file,
         fileName: labeledVpnFileName(config.displayName, config.clientName),
-        message: `🔐 «${config.displayName}» — действует до ${formatDate(config.expiresAt, this.timezone)}.`,
+        message: `🔐 «${config.displayName}» — действует ${formatValidity(config.expiresAt, this.timezone)}.`,
       });
       await recordDelivery(this.db, config);
     } catch (error) {
@@ -564,7 +564,7 @@ export class VkBot {
             peerId,
             file,
             fileName: labeledVpnFileName(config.displayName, config.clientName),
-            message: `🔐 ${config.displayName} — до ${formatDate(config.expiresAt, this.timezone)}`,
+            message: `🔐 ${config.displayName} — ${formatValidity(config.expiresAt, this.timezone)}`,
           });
           if (peerId === vkId) await recordDelivery(this.db, config);
           delivered += 1;
@@ -732,7 +732,7 @@ export class VkBot {
         await this.api.sendMessage({ peerId, message: "Файл перевыпущен, но отправить его не удалось. Нажмите «Получить файл» в карточке конфига.", keyboard: configKeyboard(config.id) });
         return;
       }
-      await this.api.sendMessage({ peerId, message: `Новый файл действует до ${formatDate(rotated.config.expiresAt, this.timezone)}.${exitWarning}`, keyboard: configKeyboard(config.id) });
+      await this.api.sendMessage({ peerId, message: `Новый файл действует ${formatValidity(rotated.config.expiresAt, this.timezone)}.${exitWarning}`, keyboard: configKeyboard(config.id) });
     } catch (error) {
       console.error(`Не удалось перевыпустить VK-конфиг ${config.id}`, error);
       await this.api.sendMessage({ peerId, message: "Перевыпуск не выполнен. Откройте карточку конфига и проверьте текущий файл; при необходимости свяжитесь с администратором.", keyboard: configKeyboard(config.id) });
@@ -804,7 +804,7 @@ export function configListKeyboard(
 ): string {
   const rows: VkButton[][] = configs.map((config) => [
     button(
-      `${isExpired(config.expiresAt) || config.status !== "active" ? "🔴" : "🟢"} ${config.displayName}`,
+      `${isExpired(config.expiresAt) || config.status !== "active" ? "🔴" : "🟢"} ${config.displayName}${config.expiresAt === null ? " ♾" : ""}`,
       { a: "cfg", id: config.id }
     ),
   ]);

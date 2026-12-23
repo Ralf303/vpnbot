@@ -22,7 +22,9 @@ const vpn = new OpenVpnGateway(config.envServers, (key) =>
   key === "new" ? "Новый сервер" : key === "old" ? "Старый сервер" : key
 );
 const serverManager = new ServerManager(db, vpn, config);
-const egress = config.entryServerKey ? new EgressService(db, serverManager, config.entryServerKey) : undefined;
+// The direct entry runs the scoped OpenVPN/WireGuard helper, not the legacy egress controller.
+const egress = config.entryServerKey && config.entryServerKey !== process.env.VPN_REISSUE_SERVER_KEY
+  ? new EgressService(db, serverManager, config.entryServerKey) : undefined;
 const configService = new ConfigService(db, vpn, serverManager, config.vpnProfile);
 const trafficService = new TrafficService(db, vpn, serverManager);
 const gameProfiles = new GameProfileService(config, serverManager, db);
