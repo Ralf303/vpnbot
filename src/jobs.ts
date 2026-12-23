@@ -27,7 +27,9 @@ export class BackgroundJobs {
     private readonly servers: ServerResolver,
     private readonly configs: Pick<ConfigService, "suspendExpired">,
     private readonly gameProfiles?: Pick<GameProfileService, "retireDue">,
-    private readonly campaign?: {run(): Promise<void>}
+    private readonly campaign?: {run(): Promise<void>},
+    private readonly subscriptions?: {reconcile(): Promise<void>},
+    private readonly notices?: {run(): Promise<void>}
   ) {}
 
   start(): void {
@@ -36,6 +38,20 @@ export class BackgroundJobs {
       const tick = () => this.campaign!.run().catch(() => console.error("Сбой обработки рассылки о переезде"));
       this.tasks.push(cron.schedule("*/10 * * * * *", tick, { noOverlap: true }));
       void tick();
+    }
+    if (this.subscriptions) {
+      let running = false;
+      const reconcile = async () => {
+        if (running || this.stopping) return;
+        running = true;
+        try {
+          await this.subscriptions!.reconcile();
+          await this.notices?.run();
+        } catch { console.warn("Ошибка обработки игровых подписок"); }
+        finally { running = false; }
+      };
+      this.tasks.push(cron.schedule("*/5 * * * *", reconcile, { noOverlap:true }));
+      void reconcile();
     }
     if (this.gameProfiles) {
       const retire = () => this.gameProfiles!.retireDue().catch(error =>

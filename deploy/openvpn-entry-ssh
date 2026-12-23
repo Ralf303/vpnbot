@@ -1,8 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ "${SSH_ORIGINAL_COMMAND:-}" == "sudo /usr/local/sbin/vpnbot-game-helper activity 0" ]]; then
-  exec /usr/local/sbin/vpnbot-game-helper activity 0
+if [[ "${SSH_ORIGINAL_COMMAND:-}" =~ ^sudo\ /usr/local/sbin/vpnbot-game-helper\ (activity|inventory)\ 0$ ]]; then
+  exec /usr/local/sbin/vpnbot-game-helper "${BASH_REMATCH[1]}" 0
+fi
+
+if [[ "${SSH_ORIGINAL_COMMAND:-}" =~ ^sudo\ /usr/local/sbin/vpnbot-game-helper\ (suspend|resume)\ ([1-9][0-9]{0,8})$ ]]; then
+  exec /usr/local/sbin/vpnbot-game-helper "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
 fi
 
 if [[ "${SSH_ORIGINAL_COMMAND:-}" =~ ^sudo\ /usr/local/sbin/vpnbot-game-helper\ (enable|get|disable|forget-admin)\ (0|[1-9][0-9]{0,8})$ ]]; then

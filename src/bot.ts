@@ -9,6 +9,9 @@ import { broadcastText, broadcastChannels, formatBroadcastReport, vkBroadcastTex
 import { massExtensionPeriod, parseExtensionDays } from "./mass-extension.js";
 import type { VkApiClient } from "./vk-api.js";
 import type { EgressService } from "./egress-service.js";
+import type { GameSubscriptionService } from "./game-subscription.js";
+import { registerGameMenu, clearGameRename, handleGameRename } from "./game-menu.js";
+import { registerGameAdmin, clearGameAdminText, handleGameAdminText } from "./game-admin.js";
 import type { GameProfileService } from "./game-profile-service.js";
 import { EgressAdmin, type EmergencyReply } from "./egress-admin.js";
 import { keyboard as vkKeyboard } from "./vk-bot.js";
@@ -74,7 +77,8 @@ export function createBot(
   serverManager: ServerManager,
   vkApi?: VkApiClient,
   egress?: EgressService,
-  gameProfiles?: GameProfileService
+  gameProfiles?: GameProfileService,
+  subscriptions?: GameSubscriptionService
 ): BotApplication {
   const bot = new Bot(
     appConfig.botToken,
@@ -96,6 +100,18 @@ export function createBot(
   let broadcastRunning = false;
   const allFilesLocks = new Set<string>();
   const adminId = appConfig.adminTelegramId;
+  if (subscriptions) {
+    bot.use(async (ctx,next) => {
+      const id = String(ctx.from?.id ?? "");
+      const data = ctx.callbackQuery?.data;
+      if (data || ctx.message?.text?.startsWith("/")) {
+        clearGameRename(id);
+        if (!data?.startsWith("wgax|")) clearGameAdminText(id);
+        if (data?.startsWith("wg")) pendingInputs.delete(id);
+      }
+      return next();
+    });
+  }
   // Consume the private command before the account upsert and pending text handlers.
   bot.use(async (ctx, next) => {
     const refresh = ctx.callbackQuery?.data === "adm";
@@ -106,7 +122,8 @@ export function createBot(
     const source = appConfig.entryServerKey, target = process.env.VPN_REISSUE_SERVER_KEY;
     const overview = source && target ? await adminOverview(db,
       migrationSnapshot(db, trafficService, gameProfiles, source, target)).catch(() => null) : null;
-    const view = overview ?? await adminMenu(db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot);
+    const view = overview ?? await adminMenu(db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot, Boolean(subscriptions));
+    if (subscriptions && overview) view.keyboard.row().text("🎮 WireGuard · обзор", "wgstats").primary();
     if (refresh) await edit(ctx, view.text, view.keyboard, undefined, true);
     else await ctx.reply(view.text, { reply_markup:view.keyboard, parse_mode:"HTML", protect_content:true });
   });
@@ -180,6 +197,10 @@ export function createBot(
   });
 
   registerEntryPilot(bot, appConfig, db, configService, allFilesLocks);
+  if (subscriptions) {
+    registerGameMenu(bot, subscriptions, appConfig);
+    registerGameAdmin(bot, subscriptions, appConfig, db);
+  }
 
   bot.command("start", async (ctx) => {
     pendingInputs.delete(String(ctx.from?.id ?? ""));
@@ -191,7 +212,8 @@ export function createBot(
           isAdmin(ctx, appConfig),
           appConfig.contactUrl,
           Boolean(appConfig.vk),
-          Boolean(gameProfiles?.ready && user?.gameEnabled)
+          Boolean(gameProfiles?.ready && user?.gameEnabled),
+          subscriptions?.visibleFor(String(ctx.from?.id))
         ),
       }
     );
@@ -200,6 +222,8 @@ export function createBot(
   bot.on("message:text", async (ctx) => {
     if (ctx.message.text.startsWith("/")) return;
     const telegramId = String(ctx.from.id);
+    if (subscriptions && (await handleGameAdminText(ctx,subscriptions,appConfig,db) ||
+        await handleGameRename(ctx,subscriptions))) return;
     const pending = pendingInputs.get(telegramId);
     if (!pending) {
       const user = await db.getUserByTelegramId(telegramId);
@@ -208,7 +232,8 @@ export function createBot(
           isAdmin(ctx, appConfig),
           appConfig.contactUrl,
           Boolean(appConfig.vk),
-          Boolean(gameProfiles?.ready && user?.gameEnabled)
+          Boolean(gameProfiles?.ready && user?.gameEnabled),
+          subscriptions?.visibleFor(String(ctx.from?.id))
         ),
       });
       return;
@@ -440,7 +465,8 @@ export function createBot(
         isAdmin(ctx, appConfig),
         appConfig.contactUrl,
         Boolean(appConfig.vk),
-        Boolean(gameProfiles?.ready && user?.gameEnabled)
+        Boolean(gameProfiles?.ready && user?.gameEnabled),
+        subscriptions?.visibleFor(String(ctx.from?.id))
       )
     );
   });
@@ -558,7 +584,8 @@ export function createBot(
     if (!user?.gameEnabled || !gameProfiles?.ready) return showAlert(ctx, "Игровой профиль недоступен.");
     await ctx.answerCallbackQuery({ text: "Подготавливаю игровой профиль…" });
     try {
-      const profile = await gameProfiles.download(user.id);
+      const profile = subscriptions ? await subscriptions.downloadDefault(String(ctx.from.id))
+        : await gameProfiles.download(user.id);
       await ctx.replyWithDocument(new InputFile(profile, "gaming-via-moscow.conf"), {
         caption: "🎮 Ваш личный игровой профиль WireGuard. Перед включением отключите обычный VPN. Файл содержит закрытый ключ — не пересылайте его.",
       });
@@ -647,7 +674,8 @@ export function createBot(
             isAdmin(ctx, appConfig),
             appConfig.contactUrl,
             Boolean(appConfig.vk),
-            Boolean(gameProfiles?.ready && user.gameEnabled)
+            Boolean(gameProfiles?.ready && user.gameEnabled),
+            subscriptions?.visibleFor(String(ctx.from?.id))
           ),
         }
       );
@@ -921,11 +949,35 @@ export function createBot(
     if (!isAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
     pendingInputs.delete(String(ctx.from.id));
     await ctx.answerCallbackQuery();
-    await showAdminMain(ctx, db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot);
+    await showAdminMain(ctx, db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot, Boolean(subscriptions));
   });
 
   bot.callbackQuery(["gpm", "gm"], async ctx => {
     const admin = ctx.callbackQuery.data === "gpm";
+    if (subscriptions) {
+      if (ctx.chat?.type !== "private" || ctx.chat.id !== ctx.from.id || (admin && !isAdmin(ctx, appConfig))) return;
+      const id = String(ctx.from.id);
+      if (admin) {
+        await ctx.answerCallbackQuery();
+        return ctx.reply("🎮 Твой игровой профиль", {reply_markup:new InlineKeyboard().text("Открыть", "wg|card|0")});
+      }
+      const lock = "wg-move:" + id;
+      if (operationLocks.has(lock)) return showAlert(ctx, "Файл уже готовится.");
+      operationLocks.add(lock);
+      try {
+        const row = (await subscriptions.listFor(id)).find(r=>r.slot>0 && r.slot<100000000 && !r.issued);
+        if (!row) return showAlert(ctx,"Открой свой игровой профиль в главном меню.");
+        await ctx.answerCallbackQuery();
+        const file = await subscriptions.download(id,row.slot);
+        await ctx.replyWithDocument(new InputFile(file,"game-msk2.conf"), {
+          caption:"🎮 Игровой профиль WireGuard. Импортируй его в приложение и подключись. Не пересылай файл другим людям.",
+        });
+        await ctx.editMessageReplyMarkup({reply_markup:{inline_keyboard:[]}}).catch(()=>{});
+      } catch {
+        await ctx.reply("Файл можно запросить из главного меню. Если не получается, напиши мне.");
+      } finally { operationLocks.delete(lock); }
+      return;
+    }
     if (ctx.chat?.type !== "private" || ctx.chat.id !== ctx.from.id || !gameProfiles?.pilot ||
         (admin ? !isAdmin(ctx, appConfig) : !gameProfiles.rollout)) {
       return showAlert(ctx, "Переход пока недоступен.");
@@ -965,6 +1017,7 @@ export function createBot(
   });
 
   bot.callbackQuery("gp", async (ctx) => {
+    if (subscriptions) return showAlert(ctx,"Открой игровой конфиг в главном меню.");
     if (!isAdmin(ctx, appConfig)) return showAlert(ctx, "Недостаточно прав.");
     if (ctx.chat?.type !== "private")
       return showAlert(ctx, "Игровой профиль можно получить только в личном чате с ботом.");
@@ -1286,7 +1339,7 @@ export function createBot(
     pendingInputs.delete(telegramId);
     broadcastDrafts.delete(telegramId);
     await ctx.answerCallbackQuery({ text: "Рассылка отменена." });
-    await showAdminMain(ctx, db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot);
+    await showAdminMain(ctx, db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot, Boolean(subscriptions));
   });
 
   bot.callbackQuery(/^bcc(f)?$/, async (ctx) => {
@@ -1369,10 +1422,11 @@ export function createBot(
     const user = await db.getUserById(Number(ctx.match[1]));
     if (!user) return showAlert(ctx, "Пользователь не найден.");
     await ctx.answerCallbackQuery();
-    await showAdminUser(ctx, user, db, trafficService, 0, gameProfiles?.ready);
+    await showAdminUser(ctx, user, db, trafficService, 0, gameProfiles?.ready, subscriptions);
   });
 
   bot.callbackQuery(/^aug\|(\d+)$/, async (ctx) => {
+    if (subscriptions) return showAlert(ctx,"Открой управление WireGuard в карточке пользователя.");
     if (!isAdmin(ctx, appConfig) || ctx.chat?.type !== "private") return showAlert(ctx, "Недостаточно прав.");
     const user = await db.getUserById(Number(ctx.match[1]));
     if (!user) return showAlert(ctx, "Пользователь не найден.");
@@ -1417,7 +1471,8 @@ export function createBot(
       db,
       trafficService,
       Number(ctx.match[2]),
-      gameProfiles?.ready
+      gameProfiles?.ready,
+      subscriptions
     );
   });
 
@@ -1751,7 +1806,8 @@ function mainKeyboard(
   admin: boolean,
   contactUrl: string,
   vkEnabled = false,
-  gameEnabled = false
+  gameEnabled = false,
+  gameMenu = false
 ): InlineKeyboard {
   const keyboard = new InlineKeyboard()
     .text("🗂 Мои конфиги", "ul")
@@ -1760,7 +1816,8 @@ function mainKeyboard(
     .row()
     .text("📖 Как установить", "help");
   if (vkEnabled) keyboard.row().text("🔗 Связать VK", "lvk");
-  if (gameEnabled) keyboard.row().text("🎮 Игровой профиль", "ug");
+  if (gameMenu) keyboard.inline_keyboard.splice(1,0,[{text:"🎮 Игровой конфиг",callback_data:"wg",style:"primary"}]);
+  else if (gameEnabled) keyboard.row().text("🎮 Игровой профиль", "ug");
   if (admin) keyboard.row().text("🛠 Админ-панель", "a");
   return keyboard;
 }
@@ -1849,13 +1906,14 @@ async function showAdminMain(
   ctx: Context,
   db: AppDatabase,
   gameProfileReady = false,
-  gamePilot = false
+  gamePilot = false,
+  subscribed = false
 ): Promise<void> {
-  const {text,keyboard} = await adminMenu(db,gameProfileReady,gamePilot);
+  const {text,keyboard} = await adminMenu(db,gameProfileReady,gamePilot,subscribed);
   await edit(ctx, text, keyboard);
 }
 
-async function adminMenu(db:AppDatabase, gameProfileReady=false, gamePilot=false) {
+async function adminMenu(db:AppDatabase, gameProfileReady=false, gamePilot=false, subscribed=false) {
   const stats = await db.stats();
 
   const text = [
@@ -1873,12 +1931,13 @@ async function adminMenu(db:AppDatabase, gameProfileReady=false, gamePilot=false
     .row()
     .text("🌍 Аварийное управление", "eg_list")
     .row();
-  if (gamePilot) keyboard.text("🎮 Новый игровой профиль", "gpm").row();
+  if (subscribed) keyboard.text("🎮 Управление WireGuard", "wgstats").primary().row();
+  else if (gamePilot) keyboard.text("🎮 Новый игровой профиль", "gpm").row();
   else if (gameProfileReady) keyboard.text("🎮 Игровой профиль", "gp").row();
   keyboard
     .text("📣 Рассылка", "bc")
     .row()
-    .text("⏳ Продлить все конфиги", "ax")
+    .text(subscribed ? "⏳ Продлить все OpenVPN" : "⏳ Продлить все конфиги", "ax")
     .row()
     .text("📊 Статистика", "at")
     .row()
@@ -2041,7 +2100,8 @@ async function showAdminUser(
   db: AppDatabase,
   trafficService: TrafficService,
   requestedPage: number,
-  gameReady = false
+  gameReady = false,
+  subscriptions?: GameSubscriptionService
 ): Promise<void> {
   const configs = await db.listConfigsForUserAdmin(user.id);
   const { page, totalPages, items } = paginateConfigs(configs, requestedPage);
@@ -2059,11 +2119,13 @@ async function showAdminUser(
   );
   keyboard.text("➕ Выдать новый конфиг", `ai|${user.id}`).row();
   keyboard.text("🔗 Привязать старый конфиг", `ab|${user.id}`).row();
-  if (gameReady) keyboard.text(user.gameEnabled ? "🎮 Отключить игровой профиль" : "🎮 Открыть игровой профиль", `aug|${user.id}`).row();
+  const gameCount = subscriptions ? (await subscriptions.list(user.id)).length : null;
+  if (subscriptions) keyboard.text(`🎮 WireGuard · ${gameCount}`, `wga|${user.id}`).primary().row();
+  else if (gameReady) keyboard.text(user.gameEnabled ? "🎮 Отключить игровой профиль" : "🎮 Открыть игровой профиль", `aug|${user.id}`).row();
   keyboard.text("🔎 Новый поиск", "as").text("🛠 Админ-панель", "a");
   await edit(
     ctx,
-    `Пользователь: ${userLabel(user)}\nКонфигов: ${configs.length}\nИгровой профиль: ${user.gameEnabled ? "доступен" : "не выдан"}\n\n🟢 срок действует\n🔴 срок истёк\n🔌 подключён\n⚪ не подключён\n❔ нет данных\n\nСтраница ${page + 1} из ${totalPages}`,
+    `Пользователь: ${userLabel(user)}\n${subscriptions ? "OpenVPN" : "Конфигов"}: ${configs.length}\n${subscriptions ? "WireGuard · " + gameCount : "Игровой профиль: " + (user.gameEnabled ? "доступен" : "не выдан")}\n\n🟢 срок действует\n🔴 срок истёк\n🔌 подключён\n⚪ не подключён\n❔ нет данных\n\nСтраница ${page + 1} из ${totalPages}`,
     keyboard
   );
 }

@@ -17,6 +17,7 @@ INTERFACE = "wg-game-v2" if NEW_ENTRY else "wg-game-ru"
 CONF = Path(f"/etc/wireguard/{INTERFACE}.conf")
 SERVER_PUB = Path(f"/etc/wireguard/{INTERFACE}.pub")
 TAG = "vpnbot-game-user"
+POOL = range(3, 255)
 # The original Moscow entry uses the existing Germany 2 transit and NAT.
 LEGACY_EXIT = "wge3"
 LEGACY_TABLE = "23003"
@@ -51,10 +52,11 @@ def state_path(user_id):
     return BASE / f"user-{user_id}.json"
 
 
-def states():
+def profiles():
     for path in BASE.glob("user-*.json"):
-        if re.fullmatch(r"user-(0|[1-9][0-9]*)\.json", path.name):
-            yield json.loads(path.read_text())
+        match = re.fullmatch(r"user-(0|[1-9][0-9]{0,8})\.json", path.name)
+        if match:
+            yield int(match[1]), json.loads(path.read_text())
 
 
 def peer_block(user_id, address, public_key):
@@ -69,6 +71,78 @@ def remove_block(user_id):
     updated, count = re.subn(pattern, "", text, count=1, flags=re.S)
     if count:
         atomic_write(CONF, updated)
+
+
+def live_peers():
+    peers = {}
+    for line in run("wg", "show", INTERFACE, "allowed-ips").stdout.splitlines():
+        key, addresses = line.split(maxsplit=1)
+        peers[key] = addresses.replace(",", " ").split()
+    return peers
+
+
+def inventory():
+    # A failed wg query is not an empty inventory. Never export peer keys or addresses.
+    peers = live_peers()
+    return {
+        "capacity": len(POOL),
+        "profiles": [
+            {"slot": slot, "suspended": state.get("suspended", False),
+             "active": f'{state["address"]}/32' in peers.get(state["public_key"], [])}
+            for slot, state in sorted(profiles())
+        ],
+    }
+
+
+def persistent_peer(slot, state, enabled):
+    """Edit only the exact managed block. Never consume a neighbouring peer on bad markers."""
+    text = CONF.read_text()
+    block = peer_block(slot, state["address"], state["public_key"])
+    rest = text.replace(block, "", 1)
+    if (f"# {TAG} {slot}\n" in rest or f"# end-{TAG} {slot}\n" in rest or
+            re.search(rf'^PublicKey\s*=\s*{re.escape(state["public_key"])}\s*$', rest, re.M) or
+            re.search(rf'^AllowedIPs\s*=\s*{re.escape(state["address"])}/32\s*$', rest, re.M)):
+        raise ValueError("unexpected gaming peer configuration")
+    if enabled and rest == text:
+        atomic_write(CONF, text + block)
+    elif not enabled and rest != text:
+        atomic_write(CONF, rest)
+
+
+def suspend(slot, state):
+    # Reserve the address and retain the original file. Repeat all steps on a retry.
+    persistent_peer(slot, state, False)
+    if not state.get("suspended"):
+        state["suspended"] = True
+        atomic_write(state_path(slot), json.dumps(state))
+    if active():
+        run("wg", "set", INTERFACE, "peer", state["public_key"], "remove")
+    elif Path("/sys/class/net", INTERFACE).exists():
+        raise RuntimeError("cannot inspect gaming interface")
+    remove_rules(state["address"])
+
+
+def resume(slot, state):
+    # wg set can silently move an allowed IP from another peer. Reject conflicts.
+    peers = live_peers()
+    key, address = state["public_key"], state["address"]
+    allowed = f"{address}/32"
+    if (any(allowed in ips for peer, ips in peers.items() if peer != key)
+            or key in peers and peers[key] != [allowed]):
+        raise ValueError("gaming address conflict")
+    try:
+        add_rules(address)
+        if key not in peers:
+            run("wg", "set", INTERFACE, "peer", key, "allowed-ips", allowed)
+        persistent_peer(slot, state, True)
+        if state.get("suspended"):
+            atomic_write(state_path(slot), json.dumps({**state, "suspended": False}))
+    except Exception:
+        if state.get("suspended"):
+            run("wg", "set", INTERFACE, "peer", key, "remove")
+            persistent_peer(slot, state, False)
+            remove_rules(address)
+        raise
 
 
 def rule_commands(address):
@@ -154,12 +228,10 @@ def activity():
     # Export user slots and handshake times only. Never return keys or endpoints.
     seen = dict(line.split() for line in run("wg", "show", INTERFACE, "latest-handshakes").stdout.splitlines())
     slots = {}
-    for path in BASE.glob("user-*.json"):
-        match = re.fullmatch(r"user-([1-9][0-9]*)\.json", path.name)
-        if match:
-            public = json.loads(path.read_text())["public_key"]
-            if public in seen:
-                slots[match[1]] = int(seen[public])
+    for slot, state in profiles():
+        public = state["public_key"]
+        if slot and not state.get("suspended") and public in seen:
+            slots[str(slot)] = int(seen[public])
     return slots
 
 
@@ -167,33 +239,38 @@ def main():
     if os.geteuid() != 0 or len(sys.argv) not in (2, 3):
         raise ValueError("invalid invocation")
     action = sys.argv[1]
-    if action not in ("enable", "get", "disable", "restore", "cleanup", "forget-admin", "activity"):
+    if action not in ("enable", "get", "disable", "suspend", "resume", "restore", "cleanup",
+                      "forget-admin", "activity", "inventory"):
         raise ValueError("invalid action")
     if action in ("restore", "cleanup"):
         if len(sys.argv) != 2:
             raise ValueError("unexpected user")
     elif len(sys.argv) != 3 or not re.fullmatch(r"0|[1-9][0-9]{0,8}", sys.argv[2]):
         raise ValueError("invalid user")
+    if action in ("activity", "inventory") and sys.argv[2] != "0":
+        raise ValueError("invalid inventory or activity request")
+    if action in ("suspend", "resume") and sys.argv[2] == "0":
+        raise ValueError("invalid admin action")
     BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (BASE / ".lock").open("w") as lock:
+    with (BASE / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if action in ("restore", "cleanup"):
             if action == "restore" and not NEW_ENTRY and "AllowedIPs = 10.219.0.2/32" in CONF.read_text():
                 admin_rule = rule_commands("10.219.0.2")[0]
                 if not has_rule(admin_rule):
                     run(*admin_rule)
-            for state in states():
-                if action == "restore":
+            for slot, state in profiles():
+                if action == "restore" and slot and state.get("suspended"):
+                    suspend(slot, state)
+                elif action == "restore":
                     add_rules(state["address"])
                 else:
                     remove_rules(state["address"])
             return
         user_id = int(sys.argv[2])
-        if action == "activity" and user_id == 0:
-            print(json.dumps(activity()))
+        if action in ("activity", "inventory"):
+            print(json.dumps(activity() if action == "activity" else inventory()))
             return
-        if action == "activity":
-            raise ValueError("invalid activity request")
         if action == "forget-admin":
             if not NEW_ENTRY or user_id != 0:
                 raise ValueError("invalid admin cleanup")
@@ -208,10 +285,18 @@ def main():
             retire_admin()
             return
         path = state_path(user_id)
-        if action == "get":
+        if action in ("get", "suspend", "resume"):
             if not path.exists():
                 raise ValueError("gaming profile not enabled")
-            sys.stdout.write(json.loads(path.read_text())["profile"])
+            state = json.loads(path.read_text())
+            if action == "suspend":
+                suspend(user_id, state)
+            elif action == "resume":
+                resume(user_id, state)
+            elif state.get("suspended"):
+                raise ValueError("gaming profile suspended")
+            else:
+                sys.stdout.write(state["profile"])
             return
         if action == "disable":
             if not path.exists():
@@ -227,6 +312,8 @@ def main():
             raise RuntimeError("gaming interface is down")
         if path.exists():
             state = json.loads(path.read_text())
+            if state.get("suspended"):
+                raise ValueError("gaming profile suspended")
             if f"# vpnbot-game-user {user_id}\n" not in CONF.read_text():
                 atomic_write(CONF, CONF.read_text() + peer_block(user_id, state["address"], state["public_key"]))
             run("wg", "set", INTERFACE, "peer", state["public_key"],
@@ -234,10 +321,10 @@ def main():
             add_rules(state["address"])
             sys.stdout.write(state["profile"])
             return
-        occupied = {state["address"] for state in states()}
+        occupied = {state["address"] for _, state in profiles()}
         subnet = "10.220.0" if NEW_ENTRY else "10.219.0"
         endpoint = ENTRY.read_text().strip() if NEW_ENTRY else "77.91.93.234:51823"
-        address = next((f"{subnet}.{i}" for i in range(3, 255)
+        address = next((f"{subnet}.{i}" for i in POOL
                         if f"{subnet}.{i}" not in occupied), None)
         if not address:
             raise RuntimeError("gaming address pool exhausted")

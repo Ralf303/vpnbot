@@ -8,6 +8,7 @@ import type { UserRecord, VpnConfigRecord } from "./domain.js";
 import { labeledVpnFileName } from "./file-name.js";
 import type { ServerManager } from "./server-manager.js";
 import type { EgressService } from "./egress-service.js";
+import type { GameSubscriptionService } from "./game-subscription.js";
 import type { GameProfileService } from "./game-profile-service.js";
 import { EgressAdmin, type EmergencyReply } from "./egress-admin.js";
 import { formatDate, isExpired } from "./time.js";
@@ -69,7 +70,7 @@ export class VkBot {
     private readonly trafficService: TrafficService,
     private readonly serverManager: ServerManager,
     private readonly timezone: string,
-    private readonly options: { egress?: EgressService | undefined; adminTelegramId?: string | undefined; adminVkId?: string | undefined; gameProfiles?: GameProfileService | undefined } = {}
+    private readonly options: { egress?: EgressService | undefined; adminTelegramId?: string | undefined; adminVkId?: string | undefined; gameProfiles?: GameProfileService | undefined; subscriptions?: GameSubscriptionService | undefined } = {}
   ) { this.emergency = options.egress ? new EgressAdmin(options.egress) : undefined; }
 
   private async isEmergencyAdmin(vkId: number, peerId: number): Promise<boolean> {
@@ -264,7 +265,9 @@ export class VkBot {
         return;
       }
       try {
-        const file = await this.options.gameProfiles.download(user.id);
+        const file = this.options.subscriptions
+          ? await this.options.subscriptions.downloadDefault(user.telegramId ?? "")
+          : await this.options.gameProfiles.download(user.id);
         await this.api.sendDocument({
           peerId,
           file,

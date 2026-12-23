@@ -12,6 +12,8 @@ import { VkApiClient } from "./vk-api.js";
 import { VkBot } from "./vk-bot.js";
 import { EgressService } from "./egress-service.js";
 import { runTelegramWithRetry } from "./telegram-runtime.js";
+import { gameMode, GameSubscriptionService } from "./game-subscription.js";
+import { GameNotices } from "./game-notices.js";
 import { GameProfileService } from "./game-profile-service.js";
 
 const config = loadConfig();
@@ -24,10 +26,12 @@ const egress = config.entryServerKey ? new EgressService(db, serverManager, conf
 const configService = new ConfigService(db, vpn, serverManager, config.vpnProfile);
 const trafficService = new TrafficService(db, vpn, serverManager);
 const gameProfiles = new GameProfileService(config, serverManager, db);
+const subscriptions = gameMode()==="off" ? undefined : new GameSubscriptionService(db,gameProfiles,config);
 const vkApi = config.vk ? new VkApiClient(config.vk.token, config.vk.groupId) : undefined;
-const { bot } = createBot(config, db, configService, trafficService, serverManager, vkApi, egress, gameProfiles);
+const { bot } = createBot(config, db, configService, trafficService, serverManager, vkApi, egress, gameProfiles, subscriptions);
 const jobs = new BackgroundJobs(bot, db, vpn, config, trafficService, serverManager, configService, gameProfiles,
-  new EntryCampaignJob(db, bot, config, configService));
+  new EntryCampaignJob(db, bot, config, configService), subscriptions,
+  subscriptions ? new GameNotices(bot,db,config) : undefined);
 const vkBot = vkApi
   ? new VkBot(
       vkApi,
@@ -36,7 +40,7 @@ const vkBot = vkApi
       trafficService,
       serverManager,
       config.timezone,
-      { egress, adminTelegramId: config.adminTelegramId, adminVkId: config.adminVkId, gameProfiles }
+      { egress, adminTelegramId: config.adminTelegramId, adminVkId: config.adminVkId, gameProfiles, subscriptions }
     )
   : null;
 

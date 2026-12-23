@@ -4,7 +4,7 @@ import type { Prisma } from "./generated/prisma/client.js";
 import type { ServerManager } from "./server-manager.js";
 import { runSshCommand } from "./ssh-run.js";
 
-/** One WireGuard peer and one stable profile per database user. */
+/** Legacy migration and scoped WireGuard server operations. */
 export class GameProfileService {
   constructor(
     private readonly config: AppConfig,
@@ -108,7 +108,15 @@ export class GameProfileService {
     return times;
   }
 
-  private async execute(action: "enable" | "get" | "disable" | "forget-admin" | "activity", userId: number, next = false): Promise<Buffer> {
+  async control(action: "enable" | "get" | "disable" | "resume" | "suspend" | "inventory", slot: number): Promise<Buffer> {
+    if (!process.env.GAME_NEW_SERVER_KEY || slot > 999_999_999 ||
+        (slot === 0 && action !== "get" && action !== "inventory") || (action === "inventory" && slot !== 0)) {
+      throw new Error("Недопустимая операция WireGuard");
+    }
+    return this.execute(action, slot, true);
+  }
+
+  private async execute(action: "enable" | "get" | "disable" | "forget-admin" | "activity" | "resume" | "suspend" | "inventory", userId: number, next = false): Promise<Buffer> {
     if (!Number.isSafeInteger(userId) || userId < 0) throw new Error("Некорректный пользователь");
     const key = next ? process.env.GAME_NEW_SERVER_KEY : this.config.entryServerKey;
     if (!key) throw new Error("Игровой профиль не настроен");

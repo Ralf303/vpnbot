@@ -1,0 +1,206 @@
+import { Bot } from "grammy";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadConfig } from "../src/config.js";
+import { clearGameRename, handleGameRename, registerGameMenu } from "../src/game-menu.js";
+import type { GameRow, GameSubscriptionService } from "../src/game-subscription.js";
+
+const config = loadConfig({
+  BOT_TOKEN: "test-token", ADMIN_TELEGRAM_ID: "100", DATABASE_URL: "postgresql://localhost/test",
+  CONTACT_URL: "https://t.me/example_admin", TIMEZONE: "Europe/Moscow",
+});
+const row = (changes: Partial<GameRow> = {}): GameRow => ({
+  slot: 44, userId: 7, displayName: "Руль & <ПК>", status: "active",
+  expiresAt: new Date("2099-12-01T22:00:00Z"), createdAt: new Date("2026-02-01Z"), ...changes,
+});
+
+function harness(rows: GameRow[] = [row()], actor = 200) {
+  const bot = new Bot(config.botToken);
+  bot.botInfo = { id: 999, is_bot: true, first_name: "Test", username: "test_bot",
+    can_join_groups: false, can_read_all_group_messages: false, supports_inline_queries: false,
+    can_connect_to_business: false, has_main_web_app: false, has_topics_enabled: false,
+    allows_users_to_create_topics: false, can_manage_bots: false, supports_join_request_queries: false };
+  const service = {
+    visibleFor: vi.fn((id: string) => id === String(actor)),
+    listFor: vi.fn(async () => rows),
+    activity: vi.fn(async () => new Map([[44, Date.parse("2026-11-30T21:15:00Z")]])),
+    download: vi.fn(async () => Buffer.from("test-file")),
+    rename: vi.fn(async () => {}),
+  };
+  const game = service as unknown as GameSubscriptionService;
+  registerGameMenu(bot, game, config);
+  bot.on("message:text", async ctx => {
+    if (!await handleGameRename(ctx, game)) await ctx.reply("ordinary text");
+  });
+  let serial = 10;
+  const calls: { method: string; payload: any }[] = [];
+  bot.api.config.use(async (_prev, method, payload) => {
+    calls.push({ method, payload });
+    if ((payload as any).reply_markup?.inline_keyboard?.[0]?.[0]?.icon_custom_emoji_id === "777") {
+      return { ok: false, error_code: 400, description: "Bad Request: CUSTOM_EMOJI_INVALID" };
+    }
+    return { ok: true, result: { message_id: ++serial, date: 1, chat: { id: actor, type: "private" } } } as any;
+  });
+  const user = { id: actor, is_bot: false, first_name: "Racer" };
+  const callback = (data: string, chatId = actor) => bot.handleUpdate({
+    update_id: ++serial,
+    callback_query: {
+      id: String(serial), from: user, chat_instance: "1", data, message: {
+        message_id: serial, date: 1, text: "menu",
+        chat: chatId < 0 ? { id: chatId, type: "group", title: "Test" } : { id: chatId, type: "private", first_name: "Racer" },
+      },
+    },
+  });
+  const text = (value: string) => bot.handleUpdate({
+    update_id: ++serial,
+    message: { date: 1, chat: { id: actor, type: "private", first_name: "Racer" }, message_id: serial, from: user, text: value },
+  });
+  return {
+    callback, text, service, calls,
+    last: () => calls.at(-1)!.payload,
+    keys: () => calls.at(-1)!.payload.reply_markup.inline_keyboard.flat(),
+  };
+}
+
+afterEach(() => {
+  clearGameRename("100");
+  clearGameRename("200");
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+});
+
+describe("Игровой конфиг · личный кабинет", () => {
+  it("открывает меню без подписки и предлагает написать владельцу без выдачи файла", async () => {
+    const h = harness([]);
+    await h.callback("wg");
+    expect(h.keys().map((b: any) => b.callback_data)).toEqual(["wg|list", "wg|info", "wg|help", "m"]);
+    await h.callback("wg|info");
+    expect(h.last().text).toContain("100 ₽ за календарный месяц");
+    expect(h.last().text).toContain("ресурсы");
+    await h.callback("wg|list");
+    expect(h.last().text).toContain("пока нет");
+    expect(h.keys()[0].url).toBe(config.contactUrl);
+    expect(h.service.download).not.toHaveBeenCalled();
+  });
+
+  it("показывает все пять инструкций и помощь с подключением", async () => {
+    const h = harness();
+    await h.callback("wg|help");
+    const routes = h.keys().map((b: any) => b.callback_data);
+    for (const id of ["ios", "android", "windows", "macos", "linux"]) {
+      expect(routes).toContain("wg|help|" + id);
+      await h.callback("wg|help|" + id);
+      expect(h.last().text).toContain("Получить файл");
+      expect(h.last().text).toContain(".conf");
+      expect(h.keys()[0].url).toMatch(/^https:\/\//);
+    }
+    await h.callback("wg|trouble");
+    expect(h.keys()[0].url).toBe(config.contactUrl);
+    expect(h.service.listFor).not.toHaveBeenCalled();
+  });
+
+  it("отображает свои профили и сроки по Москве, экранирует имена и показывает последнюю связь", async () => {
+    const h = harness([row(), row({ slot: 45, displayName: "Телефон" })]);
+    await h.callback("wg|list");
+    expect(h.keys()[0].text).toContain("02.12.2099");
+    expect(h.keys()[1].callback_data).toBe("wg|card|45");
+    await h.callback("wg|card|44");
+    expect(h.last().text).toContain("Руль &amp; &lt;ПК&gt;");
+    expect(h.last().text).toContain("01.12.2026 00:15");
+    expect(h.keys()).toEqual(expect.arrayContaining([expect.objectContaining({ url: config.contactUrl })]));
+    await h.callback("wg|file|44");
+    expect(h.service.download).toHaveBeenCalledWith("200", 44);
+    expect(h.last().document.filename).toBe("game-44.conf");
+    expect(h.last().chat_id).toBe(200);
+  });
+
+  it("оставляет доступ к карточке при сбое статистики и помнит страницу списка", async () => {
+    const h = harness(Array.from({ length: 9 }, (_, i) => row({ slot: i + 1 })));
+    h.service.activity.mockRejectedValueOnce(new Error("server unavailable"));
+    await h.callback("wg|list|1");
+    expect(h.keys()[0].callback_data).toBe("wg|card|9");
+    await h.callback("wg|card|9");
+    expect(h.last().text).toContain("Нет данных");
+    expect(h.keys().at(-1).callback_data).toBe("wg|list|1");
+  });
+
+  it("не раскрывает файл при чужом слоте, в чужом чате или при отключённом доступе", async () => {
+    const h = harness([row(), row({ slot: 0, expiresAt: null })]);
+    await h.callback("wg|file|44", 201);
+    await h.callback("wg|file|44", -101);
+    expect(h.service.listFor).not.toHaveBeenCalled();
+    await h.callback("wg|file|123");
+    await h.callback("wg|file|0");
+    await h.callback("wg|file|44|extra");
+    h.service.visibleFor.mockReturnValue(false);
+    await h.callback("wg|file|44");
+    expect(h.service.download).not.toHaveBeenCalled();
+    expect(h.last().show_alert).toBe(true);
+    expect(h.calls.some(c => c.method === "sendDocument")).toBe(false);
+  });
+
+  it.each([
+    row({ status: "expired" }), row({ status: "suspended" }),
+    row({ status: "revoked" }), row({ expiresAt: new Date(0) }),
+  ])("перепроверяет доступ при нажатии старой кнопки файла · $status", async profile => {
+    const h = harness([profile]);
+    await h.callback("wg|file|44");
+    expect(h.service.download).not.toHaveBeenCalled();
+    expect(h.keys().some((k: any) => k.callback_data === "wg|file|44")).toBe(false);
+  });
+
+  it("сохраняет файл личного админского профиля без переименования и продления", async () => {
+    const h = harness([row({ slot: 0, expiresAt: null })], 100);
+    await h.callback("wg|rename|0");
+    expect(h.last().text).toContain("Бессрочный");
+    expect(JSON.stringify(h.keys())).not.toMatch(/rename|Продлить|Оплатить/);
+    await h.text("новое");
+    expect(h.service.rename).not.toHaveBeenCalled();
+    await h.callback("wg|file|0");
+    expect(h.last().document.filename).toBe("game-msk2.conf");
+  });
+
+  it("переименовывает только выбранный профиль и только один раз", async () => {
+    const h = harness();
+    await h.callback("wg|rename|44");
+    await h.text("  Мой симулятор  ");
+    expect(h.service.rename).toHaveBeenCalledWith("200", 44, "Мой симулятор");
+    await h.text("Повтор");
+    expect(h.service.rename).toHaveBeenCalledTimes(1);
+    expect(h.last().text).toBe("ordinary text");
+  });
+
+  it("защищает от переноса строки, длинных имён, отмены и устаревшего ввода", async () => {
+    vi.useFakeTimers();
+    const old = row();
+    const h = harness([old]);
+    for (const name of ["x".repeat(41), "   ", "a\nb", "a\u0000b"]) {
+      await h.callback("wg|rename|44");
+      await h.text(name);
+      expect(h.last().text).toContain("от 1 до 40");
+    }
+    await h.callback("wg|rename|44");
+    vi.advanceTimersByTime(310_000);
+    await h.text("Поздно");
+    await h.callback("wg|rename|44");
+    await h.callback("wg");
+    await h.text("Отмена");
+    await h.callback("wg|rename|44");
+    old.displayName = "Переименован админом";
+    await h.text("Не перезаписывать");
+    await h.callback("wg|rename|44");
+    h.service.visibleFor.mockReturnValue(false);
+    await h.text("Доступ закрыт");
+    expect(h.service.rename).not.toHaveBeenCalled();
+  });
+
+  it("использует кнопку с эмодзи и повторяет запрос без неё, если Telegram отказал", async () => {
+    const h = harness();
+    vi.stubEnv("WIREGUARD_EMOJI_ID", "555");
+    await h.callback("wg");
+    expect(h.keys()[0].icon_custom_emoji_id).toBe("555");
+    vi.stubEnv("WIREGUARD_EMOJI_ID", "777");
+    await h.callback("wg");
+    expect(h.keys()[0].icon_custom_emoji_id).toBeUndefined();
+    expect(h.keys()[0].text).toContain("🎮");
+  });
+});

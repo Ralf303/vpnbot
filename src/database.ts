@@ -360,6 +360,13 @@ export class AppDatabase {
           where: { userId: current.userId },
           data: { userId: link.userId },
         });
+        const moved = await tx.gameProfile.updateMany({
+          where: { userId: current.userId, slot: { gt: 0 } },
+          data: { userId: link.userId },
+        });
+        if (moved.count && await tx.gameProfile.count({
+          where: { userId: link.userId, slot: { gt: 0 }, status: { not: "revoked" } },
+        })) await tx.user.update({ where: { id: link.userId }, data: { gameEnabled: true } });
         await tx.messengerIdentity.update({
           where: { id: current.id },
           data: {

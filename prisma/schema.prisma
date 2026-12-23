@@ -59,6 +59,7 @@ model User {
   createdAt  DateTime    @default(now()) @db.Timestamptz(3) @map("created_at")
   updatedAt  DateTime    @updatedAt @db.Timestamptz(3) @map("updated_at")
   configs    VpnConfig[]
+  gameProfiles GameProfile[]
   identities MessengerIdentity[]
   linkTokens AccountLinkToken[]
 
@@ -122,6 +123,55 @@ model VpnConfig {
   @@index([userId])
   @@index([status, expiresAt])
   @@map("vpn_configs")
+}
+
+enum GameStatus {
+  active
+  expired
+  suspended
+  revoked
+}
+
+// Keep the helper's existing slot stable even when messenger accounts merge.
+model GameProfile {
+  slot        Int        @id @default(autoincrement())
+  userId      Int        @map("user_id")
+  user        User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  displayName String     @db.VarChar(40) @map("display_name")
+  status      GameStatus @default(active)
+  expiresAt   DateTime?  @db.Timestamptz(3) @map("expires_at")
+  issued      Boolean    @default(false)
+  syncAction  String?    @map("sync_action")
+  createdAt   DateTime   @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt   DateTime   @updatedAt @db.Timestamptz(3) @map("updated_at")
+  notices     GameNotice[]
+
+  @@index([userId])
+  @@index([status, expiresAt])
+  @@map("game_profiles")
+}
+
+model GameEvent {
+  requestId String @id @map("request_id")
+  slot      Int?
+  action    String
+  beforeAt  DateTime? @db.Timestamptz(3) @map("before_at")
+  afterAt   DateTime? @db.Timestamptz(3) @map("after_at")
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+
+  @@index([action, createdAt])
+  @@map("game_events")
+}
+
+model GameNotice {
+  slot      Int
+  profile   GameProfile @relation(fields: [slot], references: [slot], onDelete: Cascade)
+  kind      String
+  localDate String    @map("local_date")
+  sentAt    DateTime  @default(now()) @db.Timestamptz(3) @map("sent_at")
+
+  @@id([slot, kind, localDate])
+  @@map("game_notices")
 }
 
 model GameMigration {
