@@ -1,0 +1,25 @@
+[Unit]
+Description=Shared racing access leases (%i)
+After=wg-quick@wg-game-v2.service wg-quick@wg-game-de.service vpnbot-game-direct.service vpnbot-game-qos@%i.service
+PartOf=wg-quick@wg-game-v2.service wg-quick@wg-game-de.service vpnbot-game-direct.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/vpnbot-game/leases.py %i
+Restart=always
+RestartSec=3
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+UMask=0077
+MemoryMax=48M
+TasksMax=10
+LogRateLimitIntervalSec=60
+LogRateLimitBurst=3
+
+[Install]
+WantedBy=multi-user.target

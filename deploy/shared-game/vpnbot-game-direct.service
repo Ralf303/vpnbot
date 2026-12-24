@@ -1,0 +1,14 @@
+[Unit]
+Description=Shared WireGuard direct game entry
+Requires=wg-quick@wg-exit.service
+After=network-online.target nftables.service wg-quick@wg-exit.service
+PartOf=wg-quick@wg-exit.service nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /usr/local/lib/vpnbot-game/direct.sh start
+ExecStop=/bin/bash /usr/local/lib/vpnbot-game/direct.sh stop
+
+[Install]
+WantedBy=multi-user.target
