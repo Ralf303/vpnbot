@@ -1,23 +1,17 @@
 #!/usr/bin/env python3
 """Root-only, narrowly scoped WireGuard peer management for the gaming entry."""
 
-import base64
-import configparser
 import fcntl
-import ipaddress
 import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import sys
 import tempfile
 
 BASE = Path("/var/lib/vpnbot-game")
 ENTRY = Path("/etc/wireguard/wg-game-v2.endpoint")
-DIRECT = Path("/etc/wireguard/vpnbot-game-direct.json")
-DIRECT_ENDPOINT = "48.102.248.112:443"
 NEW_ENTRY = ENTRY.is_file()
 INTERFACE = "wg-game-v2" if NEW_ENTRY else "wg-game-ru"
 CONF = Path(f"/etc/wireguard/{INTERFACE}.conf")
@@ -56,66 +50,6 @@ def active():
 
 def state_path(user_id):
     return BASE / f"user-{user_id}.json"
-
-
-def valid_key(value):
-    if not isinstance(value, str) or len(value) != 44:
-        return False
-    decoded = base64.b64decode(value, validate=True)
-    return len(decoded) == 32 and any(decoded) and base64.b64encode(decoded).decode() == value
-
-
-def download_profile(profile):
-    """Render the optional shared race routes in memory only. Never persist a second peer."""
-    if not NEW_ENTRY:
-        return profile
-    try:
-        fd = os.open(DIRECT, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as source:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-                return profile
-            raw = source.read(16385)
-        if len(raw) > 16384:
-            return profile
-        data = json.loads(raw.decode("utf-8"))
-        if not isinstance(data, dict) or set(data) != {"public_key", "endpoint", "routes"}:
-            return profile
-        key, routes = data["public_key"], data["routes"]
-        if (data["endpoint"] != DIRECT_ENDPOINT or not valid_key(key) or
-                not isinstance(routes, list) or not 1 <= len(routes) <= 200):
-            return profile
-
-        original = configparser.ConfigParser(interpolation=None, delimiters=("=",))
-        original.read_string(profile)
-        if original.sections() != ["Interface", "Peer"] or original.defaults():
-            return profile
-        interface, peer = original["Interface"], original["Peer"]
-        if (not valid_key(interface["PrivateKey"]) or not valid_key(peer["PublicKey"]) or
-                key in (interface["PrivateKey"], peer["PublicKey"]) or
-                not re.fullmatch(r"81\.177\.26\.78:(443|51820)", peer["Endpoint"]) or
-                {s.strip() for s in peer["AllowedIPs"].split(",")} not in
-                ({"0.0.0.0/0"}, {"0.0.0.0/1", "128.0.0.0/1"})):
-            return profile
-
-        excluded = {"81.177.26.78", DIRECT_ENDPOINT.split(":")[0], "1.1.1.1", "1.0.0.1",
-                    "9.9.9.9", "8.8.8.8", "8.8.4.4"}
-        excluded.update(dns.strip() for dns in interface.get("DNS", "").split(","))
-        for route in routes:
-            if route == "10.253.3.1/32":
-                continue
-            if not isinstance(route, str) or not route.endswith("/32"):
-                return profile
-            addr = ipaddress.IPv4Address(route[:-3])
-            if (not addr.is_global or addr.is_multicast or addr.is_reserved or
-                    str(addr) in excluded or str(addr).startswith(("151.101.", "199.232.", "146.75."))):
-                return profile
-        if len(set(routes)) != len(routes):
-            return profile
-        return (profile + "\n[Peer]\n" + f"PublicKey = {key}\nEndpoint = {DIRECT_ENDPOINT}\n"
-                + f"AllowedIPs = {', '.join(routes)}\n")
-    except (OSError, ValueError, KeyError, configparser.Error, RecursionError):
-        return profile
 
 
 def profiles():
@@ -362,7 +296,7 @@ def main():
             elif state.get("suspended"):
                 raise ValueError("gaming profile suspended")
             else:
-                sys.stdout.write(download_profile(state["profile"]))
+                sys.stdout.write(state["profile"])
             return
         if action == "disable":
             if not path.exists():
@@ -385,7 +319,7 @@ def main():
             run("wg", "set", INTERFACE, "peer", state["public_key"],
                 "allowed-ips", f'{state["address"]}/32')
             add_rules(state["address"])
-            sys.stdout.write(download_profile(state["profile"]))
+            sys.stdout.write(state["profile"])
             return
         occupied = {state["address"] for _, state in profiles()}
         # An absent endpoint must not produce a client for the retired entry.
@@ -415,7 +349,7 @@ def main():
             remove_block(user_id)
             path.unlink(missing_ok=True)
             raise
-        sys.stdout.write(download_profile(profile))
+        sys.stdout.write(profile)
 
 
 if __name__ == "__main__":

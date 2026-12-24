@@ -1,4 +1,5 @@
 import { InlineKeyboard, InputFile, type Bot, type Context } from "grammy";
+import { racingGameProfile } from "./game-racing.js";
 import { DateTime } from "luxon";
 import type { AppConfig } from "./config.js";
 import type { GameRow, GameSubscriptionService } from "./game-subscription.js";
@@ -179,7 +180,11 @@ async function card(ctx: Context, row: GameRow, service: GameSubscriptionService
   ];
   const keys = new InlineKeyboard();
   if (row.slot !== 0) keys.text("✏️ Переименовать", `wg|rename|${row.slot}`).row();
-  if (active(row)) keys.text("📥 Получить файл", `wg|file|${row.slot}`).row();
+  if (active(row)) {
+    keys.text("📥 Получить файл", `wg|file|${row.slot}`).row();
+    if (process.env.GAME_RACING_PEER_KEY)
+      keys.text("🏎 Файл для гонок (тест)", `wg|race|${row.slot}`).row();
+  }
   if (row.expiresAt && row.slot !== 0) {
     lines.push("", `💳 ${PRICE}`);
     keys.url(active(row) ? "💳 Оплатить или продлить" : "💳 Продлить", config.contactUrl).row();
@@ -213,7 +218,7 @@ export function registerGameMenu(bot: Bot, service: GameSubscriptionService, app
       ].join("\n"), new InlineKeyboard().url("💬 Написать администратору", appConfig.contactUrl).row().text("⬅️ Как установить", "wg|help"));
       if (/^wg\|help(?:\|[a-z]+)?$/.test(data)) return await guide(ctx, appConfig.contactUrl, data.split("|")[2]);
       const page = /^wg\|list(?:\|(\d{1,5}))?$/.exec(data);
-      const action = /^wg\|(card|file|rename)\|(0|[1-9]\d{0,8})$/.exec(data);
+      const action = /^wg\|(card|file|race|rename)\|(0|[1-9]\d{0,8})$/.exec(data);
       if (!page && !action) return await showHome(ctx);
       const rows = (await service.listFor(id)).filter(row =>
         row.status !== "revoked" && (row.slot > 0 || (row.slot === 0 && id === appConfig.adminTelegramId)));
@@ -221,12 +226,24 @@ export function registerGameMenu(bot: Bot, service: GameSubscriptionService, app
       const index = rows.findIndex(row => row.slot === Number(action[2]));
       const row = rows[index];
       if (!row) return await show(ctx, "Игровой конфиг недоступен.", back());
-      if (action[1] === "file" && active(row)) {
-        const file = await service.download(id, row.slot);
+      if ((action[1] === "file" || action[1] === "race") && active(row)) {
+        const race = action[1] === "race";
+        const file = race
+          ? process.env.GAME_RACING_PEER_KEY && racingGameProfile(await service.download(id, row.slot))
+          : await service.download(id, row.slot);
+        if (!file) {
+          await ctx.reply("🏎 Тестовый файл для гонок пока недоступен. Вы можете продолжать пользоваться обычным файлом.", {
+            reply_markup: new InlineKeyboard().text("📥 Получить файл", `wg|file|${row.slot}`),
+          });
+          return;
+        }
         // Keep the tunnel name ASCII and <= 15 characters, independent of the display label.
-        const filename = row.slot === 0 ? "game-msk2.conf" : `game-${row.slot}.conf`;
+        const filename = `${race ? "race" : "game"}-${row.slot === 0 ? "msk2" : row.slot}.conf`;
+        const instructions = race
+          ? "Отдельный маршрут для известных серверов iRacing и Le Mans Ultimate. Импортируйте как отдельный профиль. Включайте только один профиль. Если связь хуже, вернитесь к обычному файлу."
+          : "Перед подключением отключите другой VPN.";
         await ctx.replyWithDocument(new InputFile(file, filename), {
-          caption: `🎮 Конфиг «${row.displayName}» · WireGuard\n📅 ${row.expiresAt ? "Действует до " + formatDate(row.expiresAt.toISOString(), appConfig.timezone) : "Бессрочный доступ"}\n\nПеред подключением отключите другой VPN. Не передавайте файл другим людям. Он содержит Ваш личный ключ.`,
+          caption: `${race ? "🏎 Тестовый конфиг для гонок" : "🎮 Конфиг"} «${row.displayName}» · WireGuard\n📅 ${row.expiresAt ? "Действует до " + formatDate(row.expiresAt.toISOString(), appConfig.timezone) : "Бессрочный доступ"}\n\n${instructions} Не передавайте файл другим людям. Он содержит Ваш личный ключ.`,
           reply_markup: new InlineKeyboard().text("📖 Как установить", "wg|help"),
         });
         return;

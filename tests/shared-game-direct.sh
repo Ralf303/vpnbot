@@ -22,7 +22,7 @@ sed -e "s|^key=.*|key=$td/server.key|" -e "s|^routes=.*|routes=$PWD/racing-route
 bash "$td/direct.sh" start
 ip -4 route get 10.220.0.4 from 10.253.3.1 |grep -q wg-game-fast
 ip link add fake type wireguard
-wg set fake private-key <(wg genkey) peer "$(wg show wg-game-fast public-key)" endpoint 127.0.0.1:443 allowed-ips 0.0.0.0/0
+wg set fake private-key <(wg genkey) peer "$(wg show wg-game-fast public-key)" endpoint 127.0.0.1:8443 allowed-ips 0.0.0.0/0
 export PUBLIC=$(wg show fake public-key)
 unshare -n sleep 30 & peer=$!
 trap 'kill "$peer" || true; rm -f -- "$td/server.key" "$td/direct.sh"; rmdir "$td"' EXIT

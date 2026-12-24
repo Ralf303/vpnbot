@@ -85,7 +85,7 @@ table ip vpnbot_game_direct {
     }
 }
 insert rule inet vpn_exit input iifname "wg-exit" ip saddr 10.243.86.1 ip daddr 10.243.86.2 udp dport 39462 counter accept comment "vpnbot-game-direct.control"
-insert rule inet vpn_exit input iifname "ens3" ip daddr 48.102.248.112 udp dport 443 counter accept comment "vpnbot-game-direct.endpoint"
+insert rule inet vpn_exit input iifname "ens3" ip daddr 48.102.248.112 udp dport 8443 counter accept comment "vpnbot-game-direct.endpoint"
 insert rule inet vpn_exit input iifname "wg-game-fast" ip saddr 10.220.0.0/24 ip daddr 10.253.3.1 icmp type echo-request counter accept comment "vpnbot-game-direct.diagnostic"
 insert rule inet vpn_exit forward iifname "wg-game-fast" oifname "ens3" ip saddr 10.220.0.0/24 ct mark 0x3303 counter accept comment "vpnbot-game-direct.outbound"
 insert rule inet vpn_exit forward iifname "ens3" oifname "wg-game-fast" ip daddr 10.220.0.0/24 ct mark 0x3303 ct state established,related counter accept comment "vpnbot-game-direct.return"
@@ -134,7 +134,7 @@ wg show wg-exit listen-port >/dev/null
 if ip link show dev "$dev" >/dev/null 2>&1; then echo "$dev already exists" >&2; exit 5; fi
 if ip -4 rule show | grep -Eq '^(12303|12304):'; then echo 'Policy rule conflict' >&2; exit 6; fi
 if [[ -n "$(ip -4 route show table 22303 2>/dev/null || :)" ]]; then echo 'Routing table conflict' >&2; exit 7; fi
-if ss -Hlun | grep -Eq ':443[[:space:]]'; then echo 'UDP 443 already in use' >&2; exit 8; fi
+if ss -Hlun | grep -Eq ':8443[[:space:]]'; then echo 'UDP 8443 already in use' >&2; exit 8; fi
 detach >"$batch"
 attach >>"$batch"
 nft -c -f "$batch"
@@ -144,7 +144,7 @@ ip link add dev "$dev" type wireguard
 ip link set dev "$dev" alias "$owner"
 sysctl -q -w "net.ipv4.conf.$dev.rp_filter=2"
 ip -4 address add 10.253.3.1/32 dev "$dev"
-wg set "$dev" private-key <(cat "$key") listen-port 443
+wg set "$dev" private-key <(cat "$key") listen-port 8443
 [[ "$(wg show "$dev" public-key)" == "$(wg pubkey < "$key")" ]] || { stop; exit 9; }
 ip link set dev "$dev" mtu 1360 up
 ip -4 route add 10.220.0.0/24 dev "$dev" table 22303

@@ -1,8 +1,11 @@
 import { Bot } from "grammy";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
+import { racingGameProfile } from "../src/game-racing.js";
 import { clearGameRename, handleGameRename, registerGameMenu } from "../src/game-menu.js";
 import type { GameRow, GameSubscriptionService } from "../src/game-subscription.js";
+
+vi.mock("../src/game-racing.js", () => ({ racingGameProfile: vi.fn() }));
 
 const config = loadConfig({
   BOT_TOKEN: "test-token", ADMIN_TELEGRAM_ID: "100", DATABASE_URL: "postgresql://localhost/test",
@@ -62,6 +65,7 @@ function harness(rows: GameRow[] = [row()], actor = 200) {
 }
 
 afterEach(() => {
+  vi.mocked(racingGameProfile).mockReset();
   clearGameRename("100");
   clearGameRename("200");
   vi.unstubAllEnvs();
@@ -69,6 +73,41 @@ afterEach(() => {
 });
 
 describe("Игровой конфиг · личный кабинет", () => {
+  it.each([[44, 200, "44"], [0, 100, "msk2"]] as const)("выдаёт тестовый файл только по отдельной кнопке · %s", async (slot, user, label) => {
+    vi.stubEnv("GAME_RACING_PEER_KEY", "enabled");
+    const h = harness([row({ slot, expiresAt: null })], user);
+    await h.callback(`wg|card|${slot}`);
+    const buttons = h.keys().map((b: any) => b.callback_data);
+    expect(buttons[buttons.indexOf(`wg|file|${slot}`) + 1]).toBe(`wg|race|${slot}`);
+    await h.callback(`wg|file|${slot}`);
+    expect(h.last().document.filename).toBe(`game-${label}.conf`);
+    expect(await h.last().document.toRaw()).toEqual(Buffer.from("test-file"));
+    expect(racingGameProfile).not.toHaveBeenCalled();
+    vi.mocked(racingGameProfile).mockReturnValueOnce(Buffer.from("shared-race"));
+    await h.callback(`wg|race|${slot}`);
+    expect(racingGameProfile).toHaveBeenCalledWith(Buffer.from("test-file"));
+    expect(h.last().document.filename).toBe(`race-${label}.conf`);
+    expect(await h.last().document.toRaw()).toEqual(Buffer.from("shared-race"));
+    expect(h.last().caption).toContain("Включайте только один профиль");
+  });
+
+  it("скрывает отключённый тест, проверяет владельца и предлагает обычный файл при недоступности", async () => {
+    const h = harness([row(), row({ slot: 45, status: "suspended" })]);
+    vi.stubEnv("GAME_RACING_PEER_KEY", undefined);
+    await h.callback("wg|card|44");
+    expect(h.keys().some((k: any) => k.callback_data === "wg|race|44")).toBe(false);
+    await h.callback("wg|race|44");
+    vi.stubEnv("GAME_RACING_PEER_KEY", "enabled");
+    await h.callback("wg|race|45");
+    await h.callback("wg|race|123");
+    await h.callback("wg|race|44", -101);
+    expect(h.service.download).not.toHaveBeenCalled();
+    await h.callback("wg|race|44");
+    expect(h.last().text).toContain("недоступен");
+    expect(h.keys()[0].callback_data).toBe("wg|file|44");
+    expect(h.calls.some(c => c.method === "sendDocument")).toBe(false);
+  });
+
   it("использует обращение на Вы и порядок кнопок OpenVPN", async () => {
     const h = harness();
     for (const page of ["wg", "wg|info", "wg|trouble", "wg|help", "wg|list", "wg|card|44",
