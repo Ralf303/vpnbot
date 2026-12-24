@@ -1,0 +1,25 @@
+[Unit]
+Description=Shared WireGuard iRacing package TLS passthrough
+Requires=wg-quick@wg-game-v2.service
+After=wg-quick@wg-game-v2.service
+PartOf=wg-quick@wg-game-v2.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/vpnbot-game/cdn.py
+DynamicUser=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=
+LimitNOFILE=256
+MemoryMax=96M
+TasksMax=16
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=Protect real-time WireGuard traffic (%i)
+After=wg-quick@wg-game-v2.service wg-quick@wg-game-de.service wg-quick@wg-exit.service nftables.service
+PartOf=wg-quick@wg-game-v2.service wg-quick@wg-game-de.service wg-quick@wg-exit.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/vpnbot-game/qos.sh %i start
+ExecStop=/usr/local/lib/vpnbot-game/qos.sh %i stop
+
+[Install]
+WantedBy=multi-user.target

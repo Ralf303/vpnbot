@@ -1,0 +1,19 @@
+[Unit]
+Description=Shared WireGuard web routes and iRacing CDN
+Wants=vpnbot-game-cdn.service
+After=network-online.target osnova-routing.service wg-quick@wg-game-v2.service wg-quick@wg-game-de.service vpnbot-game-cdn.service
+PartOf=osnova-routing.service wg-quick@wg-game-v2.service wg-quick@wg-game-de.service vpnbot-game-cdn.service
+StartLimitIntervalSec=120
+StartLimitBurst=8
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /usr/local/lib/vpnbot-game/routes.sh start
+ExecReload=/bin/bash /usr/local/lib/vpnbot-game/routes.sh refresh
+ExecStop=/bin/bash /usr/local/lib/vpnbot-game/routes.sh stop
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
