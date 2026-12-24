@@ -6,7 +6,7 @@ Install qos.sh under /usr/local/lib/vpnbot-game on both nodes, with vpnbot-game-
 
 On Moscow install routes.sh, cdn.py and their two units. Use the existing inet osnova geographic sets for Russian web traffic. The four Fastly addresses use TLS passthrough with an exact package hostname check. Other names there go through the private exit SOCKS. Only authenticated WireGuard clients may reach this listener through DNAT. After a manual recreation of game_entry or osnova outside systemd, reload vpnbot-game-routes.service.
 
-The two tmpfiles.d snippets and the sysctl.d settings are tuned for this 956 MiB entry with vda and mq-deadline. Keep a copy of the running values before changing them. Do not copy these settings to the exit.
+The tmpfiles.d zswap snippet and the sysctl.d settings are tuned for this 956 MiB entry. The disk scheduler and writeback parameters stay at their defaults. Keep a copy of the running values before changing them. Do not copy these settings to the exit.
 
 Run python3 -I -B tests/shared-game-cdn.test.py and, as root on Linux, bash tests/shared-game-network.sh. The network test creates temporary namespaces. Verify both interfaces, existing peer inventory and policy table 22043 after activation. Keep the existing fallback blackhole.
 
