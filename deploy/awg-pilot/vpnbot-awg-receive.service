@@ -1,0 +1,24 @@
+[Unit]
+Description=Receive verified AmneziaWG pilot activity from the private tunnel
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I -B /opt/vpnbot-awg/pulse.py receive
+Restart=on-failure
+RestartSec=10
+StateDirectory=vpnbot-awg
+StateDirectoryMode=0755
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_RAW
+RestrictAddressFamilies=AF_INET
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectKernelTunables=true
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

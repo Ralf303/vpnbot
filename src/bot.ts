@@ -12,6 +12,8 @@ import type { VkApiClient } from "./vk-api.js";
 import type { EgressService } from "./egress-service.js";
 import type { GameSubscriptionService } from "./game-subscription.js";
 import { registerGameMenu, clearGameRename, handleGameRename } from "./game-menu.js";
+import { registerAwgPilot } from "./awg-menu.js";
+import { pilotEnabled } from "./awg-pilot.js";
 import { registerGameAdmin, clearGameAdminText, handleGameAdminText } from "./game-admin.js";
 import type { GameProfileService } from "./game-profile-service.js";
 import { EgressAdmin, type EmergencyReply } from "./egress-admin.js";
@@ -119,7 +121,7 @@ export function createBot(
       if (data || ctx.message?.text?.startsWith("/")) {
         clearGameRename(id);
         if (!data?.startsWith("wgax|")) clearGameAdminText(id);
-        if (data?.startsWith("wg")) pendingInputs.delete(id);
+        if (data?.startsWith("wg") || data?.startsWith("awgp|")) pendingInputs.delete(id);
       }
       return next();
     });
@@ -136,6 +138,7 @@ export function createBot(
       migrationSnapshot(db, trafficService, gameProfiles, source, target)).catch(() => null) : null;
     const view = overview ?? await adminMenu(db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot, Boolean(subscriptions));
     if (subscriptions && overview) view.keyboard.row().text("🎮 WireGuard · обзор", "wgstats").primary();
+    if (subscriptions && pilotEnabled()) view.keyboard.row().text("🇩🇪 AmneziaWG · тест переезда", "awgp|stats");
     if (refresh) await edit(ctx, view.text, view.keyboard, undefined, true);
     else await ctx.reply(view.text, { reply_markup:view.keyboard, parse_mode:"HTML", protect_content:true });
   });
@@ -196,6 +199,8 @@ export function createBot(
   bot.catch((error) => {
     console.error("Необработанная ошибка Telegram-бота", error.error);
   });
+
+  if (subscriptions) registerAwgPilot(bot, appConfig, db, subscriptions);
 
   bot.use(async (ctx, next) => {
     if (ctx.from) {
@@ -2143,13 +2148,15 @@ async function showAdminUser(
   );
   keyboard.text("➕ Выдать новый конфиг", `ai|${user.id}`).row();
   keyboard.text("🔗 Привязать старый конфиг", `ab|${user.id}`).row();
-  const gameCount = subscriptions ? (await subscriptions.list(user.id)).length : null;
-  if (subscriptions) keyboard.text(`🎮 WireGuard · ${gameCount}`, `wga|${user.id}`).primary().row();
+  const gameRows = subscriptions ? await subscriptions.list(user.id) : [];
+  const gameCount = gameRows.length;
+  const gameLabel = pilotEnabled() && gameRows.some(r => r.slot === 0) ? "Игровые VPN" : "WireGuard";
+  if (subscriptions) keyboard.text(`🎮 ${gameLabel} · ${gameCount}`, `wga|${user.id}`).primary().row();
   else if (gameReady) keyboard.text(user.gameEnabled ? "🎮 Отключить игровой профиль" : "🎮 Открыть игровой профиль", `aug|${user.id}`).row();
   keyboard.text("🔎 Новый поиск", "as").text("🛠 Админ-панель", "a");
   await edit(
     ctx,
-    `Пользователь: ${userLabel(user)}\n${subscriptions ? "OpenVPN" : "Конфигов"}: ${configs.length}\n${subscriptions ? "WireGuard · " + gameCount : "Игровой профиль: " + (user.gameEnabled ? "доступен" : "не выдан")}\n\n🟢 срок действует\n🔴 срок истёк\n🔌 подключён\n⚪ не подключён\n❔ нет данных\n\nСтраница ${page + 1} из ${totalPages}`,
+    `Пользователь: ${userLabel(user)}\n${subscriptions ? "OpenVPN" : "Конфигов"}: ${configs.length}\n${subscriptions ? gameLabel + " · " + gameCount : "Игровой профиль: " + (user.gameEnabled ? "доступен" : "не выдан")}\n\n🟢 срок действует\n🔴 срок истёк\n🔌 подключён\n⚪ не подключён\n❔ нет данных\n\nСтраница ${page + 1} из ${totalPages}`,
     keyboard
   );
 }

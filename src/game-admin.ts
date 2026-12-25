@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { pilotEnabled } from "./awg-pilot.js";
 import { InlineKeyboard, type Bot, type Context } from "grammy";
 import { DateTime } from "luxon";
 import type { AppConfig } from "./config.js";
@@ -106,7 +107,8 @@ class GameAdmin {
     const keys = new InlineKeyboard();
     for (const row of profiles.slice(page * pageSize, (page + 1) * pageSize)) {
       const icon = row.slot === 0 ? "🔒" : status(row).split(" ")[0];
-      keys.text(`${icon} ${row.displayName} · ${this.date(row.expiresAt)}`, back(row)).row();
+      const label = row.slot === 0 && pilotEnabled() ? "AmneziaWG · Германия" : row.displayName;
+      keys.text(`${icon} ${label} · ${this.date(row.expiresAt)}`, back(row)).row();
     }
     if (total > 1) {
       if (page) keys.text("←", `wga|${userId}|${page - 1}`);
@@ -117,7 +119,7 @@ class GameAdmin {
     keys.text("➕ Выдать игровой конфиг", `wgax|new|${userId}`).primary().row()
       .text("👤 К пользователю", `au|${userId}`).text("📊 WireGuard", "wgstats");
     await show(this.ctx, [
-      "🎮 <b>Игровые конфиги WireGuard</b>", owner, "",
+      pilotEnabled() && profiles.some(p => p.slot === 0) ? "🎮 <b>Игровые конфиги</b>" : "🎮 <b>Игровые конфиги WireGuard</b>", owner, "",
       profiles.length ? `Всего <b>${profiles.length}</b> · выберите конфиг для управления.` : "У пользователя пока нет игровых конфигов.",
     ].join("\n"), keys);
   }

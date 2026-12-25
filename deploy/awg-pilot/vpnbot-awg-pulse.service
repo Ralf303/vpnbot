@@ -1,0 +1,23 @@
+[Unit]
+Description=Export verified AmneziaWG pilot activity over the private tunnel
+After=network-online.target awg-pilot.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I -B /opt/vpnbot-awg/pulse.py send
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_RAW
+RestrictAddressFamilies=AF_INET AF_UNIX
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectKernelTunables=true
+InaccessiblePaths=-/etc/amneziawg/awg-pilot/server.key
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

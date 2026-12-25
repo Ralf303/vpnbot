@@ -1,0 +1,18 @@
+# Only include for the Telegram owner's pilot.
+services:
+  bot:
+    environment:
+      AWG_OWNER_PILOT: "1"
+    volumes:
+      - type: bind
+        source: ./secrets/awg_pilot
+        target: /run/secrets/awg_pilot
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/lib/vpnbot-awg
+        target: /run/awg-activity
+        read_only: true
+        bind:
+          create_host_path: false
