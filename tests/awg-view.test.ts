@@ -43,6 +43,12 @@ describe("Переход на AmneziaWG", () => {
     expect(keys(unavailable)).toEqual(["wg|help", "wg|list", "m"]);
   });
 
+  it("поясняет, какой IP видят российские сайты с игровым VPN и OpenVPN", () => {
+    const text = awgHome().text.replace(/<\/?b>/g, "");
+    expect(text).toContain("Даже российские сайты будут видеть немецкий IP-адрес");
+    expect(text).toContain("через наш OpenVPN — российский");
+  });
+
   it("оставляет знакомую навигацию в игровом меню", () => {
     expect(awgHome().text).toContain("100 ₽ за календарный месяц");
     expect(keys(awgHome())).toEqual(["wg|list", "wg|info", "wg|help", "m"]);
