@@ -1,0 +1,20 @@
+[Unit]
+Description=Check Moscow transit links and rotate unresponsive UDP source ports
+After=network-online.target wg-quick@wg-game-de.service wg-quick@wg-msk-out.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/vpnbot-transit/recover.py --runtime-dir /run/vpnbot-transit
+TimeoutStartSec=30
+StateDirectory=vpnbot-transit
+StateDirectoryMode=0700
+RuntimeDirectory=vpnbot-transit
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+PrivateTmp=yes

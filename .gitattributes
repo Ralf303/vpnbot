@@ -6,4 +6,6 @@ deploy/openvpn-bot-helper text eol=lf
 deploy/install-openvpn-expiry text eol=lf
 deploy/sudoers-vpn-bot text eol=lf
 deploy/shared-game/* text eol=lf
+deploy/transit/* text eol=lf
+tests/transit-recovery*.py text eol=lf
 tests/shared-game*.py text eol=lf

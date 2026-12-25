@@ -1,6 +1,6 @@
 # Shared gaming policy
 
-The Moscow entry accepts the existing WireGuard profiles on UDP 443 and the existing 51820 alias. Peer identities and client files are managed independently. The single transit interface wg-game-de uses the source port in game-transit.conf. Its remote port remains 51822. Confirm the local port is free and merge any existing IP local reserved ports before installing the sysctl file.
+The Moscow entry accepts the existing WireGuard profiles on UDP 443 and the existing 51820 alias. Peer identities and client files are managed independently. The single transit interface wg-game-de starts with the source port in game-transit.conf. Its remote port remains 51822. See [transit recovery](../transit/README.md) for the runtime port pools. Confirm the local ports are free and merge any existing IP local reserved ports before installing the sysctl file.
 
 Install qos.sh under /usr/local/lib/vpnbot-game on both nodes, with vpnbot-game-qos@entry on Moscow or vpnbot-game-qos@exit on the exit. Never run alongside a previous scheduler. Both sides track sustained small established UDP packets to ports 15000–52500 per player. During play and 12 seconds afterwards, the 100 Mbit/s class per interface is shared by large TCP and HTTPS/QUIC packets of active players only. Other traffic uses the direct path. The heuristic can also match other UDP apps.
 
