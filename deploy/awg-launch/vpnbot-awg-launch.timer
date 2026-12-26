@@ -1,0 +1,13 @@
+[Unit]
+Description=Gaming VPN launch at 11:00 MSK on 26 December 2026
+
+[Timer]
+OnCalendar=2026-12-26 08:00:00 UTC
+# Resume unfinished work on reboot. The service and CLI also check the date.
+OnBootSec=2min
+AccuracySec=1s
+Persistent=true
+Unit=vpnbot-awg-launch.service
+
+[Install]
+WantedBy=timers.target

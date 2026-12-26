@@ -260,22 +260,25 @@ export class VkBot {
 
     if (action.a === "main") return this.showMain(peerId, conversationMessageId);
     if (action.a === "game") {
-      if (vkId !== peerId || !user.gameEnabled || !this.options.gameProfiles?.ready) {
+      if (vkId !== peerId || !user.telegramId || !user.gameEnabled || !this.options.gameProfiles?.ready) {
         await this.api.sendMessage({ peerId, message: "Игровой профиль недоступен." });
         return;
       }
       try {
+        const awg = process.env.AWG_PUBLIC === "1" && !!this.options.subscriptions;
         const file = this.options.subscriptions
-          ? await this.options.subscriptions.downloadDefault(user.telegramId ?? "")
+          ? await this.options.subscriptions.downloadDefault(user.telegramId)
           : await this.options.gameProfiles.download(user.id);
         await this.api.sendDocument({
           peerId,
           file,
-          fileName: "gaming-via-moscow.conf",
-          message: "🎮 Ваш личный игровой профиль WireGuard. Перед включением отключите обычный VPN. Файл содержит закрытый ключ — не пересылайте его.",
+          fileName: awg ? "gaming-de.conf" : "gaming-via-moscow.conf",
+          message: awg
+            ? "🎮 Ваш личный игровой профиль AmneziaWG. Установите приложение AmneziaWG и импортируйте этот файл. Сайты будут видеть немецкий IP-адрес. Не передавайте файл другим людям."
+            : "🎮 Ваш личный игровой профиль WireGuard. Перед включением отключите обычный VPN. Файл содержит закрытый ключ — не пересылайте его.",
         });
-      } catch (error) {
-        console.error("Не удалось выдать игровой профиль VK", error);
+      } catch {
+        console.error("Не удалось выдать игровой профиль VK");
         await this.api.sendMessage({ peerId, message: "Не удалось получить игровой профиль. Обратитесь к администратору." });
       }
       return;

@@ -26,6 +26,8 @@ function enabled() {
   return process.env.GAME_NOTICES_ENABLED === "true" && process.env.GAME_SUBSCRIPTIONS === "all";
 }
 
+const protocol = () => process.env.AWG_PUBLIC === "1" ? "AmneziaWG" : "WireGuard";
+
 function canMessage({ user }: Profile) {
   return !!user.telegramId && (!user.identities.length ||
     user.identities.some(t => t.externalId === user.telegramId && t.canMessage));
@@ -40,8 +42,8 @@ function customerMessage(items: Notice[], timezone: string) {
   const reminders = items.filter(i => i.category === "reminder");
   if (reminders.length) {
     const heading = reminders.length === 1
-      ? "⚠️ Скоро закончится срок действия игрового VPN-конфига WireGuard"
-      : "⚠️ Скоро закончится срок действия нескольких игровых VPN-конфигов WireGuard";
+      ? `⚠️ Скоро закончится срок действия игрового VPN-конфига ${protocol()}`
+      : `⚠️ Скоро закончится срок действия нескольких игровых VPN-конфигов ${protocol()}`;
     const lines = reminders.map(({ profile, days }) => {
       const date = formatDate(profile.expiresAt!.toISOString(), timezone);
       const when = days === 0 ? `сегодня, ${date}` : `через ${days} ${days === 1 ? "день" : "дня"}, до ${date}`;
@@ -190,7 +192,7 @@ export class GameNotices {
       const code = error instanceof GrammyError ? error.error_code : 0;
       if (!inFlight || code === 429 || code >= 500) await p.gameNotice.deleteMany({ where: { OR: claimed } });
       if (!inFlight) throw error;
-      console.error("Не удалось доставить уведомление WireGuard", code || "статус неизвестен");
+      console.error("Не удалось доставить уведомление " + protocol(), code || "статус неизвестен");
       if (code === 429) return false;
     }
     return true;

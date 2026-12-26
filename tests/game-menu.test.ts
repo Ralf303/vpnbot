@@ -1,5 +1,6 @@
 import { Bot } from "grammy";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { awgGuide, awgHome, awgInfo, awgTrouble } from "../src/awg-view.js";
 import { loadConfig } from "../src/config.js";
 import { racingGameProfile } from "../src/game-racing.js";
 import { clearGameRename, handleGameRename, registerGameMenu } from "../src/game-menu.js";
@@ -26,6 +27,7 @@ function harness(rows: GameRow[] = [row()], actor = 200) {
     visibleFor: vi.fn((id: string) => id === String(actor)),
     listFor: vi.fn(async () => rows),
     activity: vi.fn(async () => new Map([[44, Date.parse("2026-11-30T21:15:00Z")]])),
+    legacyWireGuard: vi.fn(async (_slot: number) => false),
     download: vi.fn(async () => Buffer.from("test-file")),
     rename: vi.fn(async () => {}),
   };
@@ -73,6 +75,16 @@ afterEach(() => {
 });
 
 describe("Игровой конфиг · личный кабинет", () => {
+  beforeEach(() => { vi.stubEnv("AWG_PUBLIC", undefined); });
+
+  it("оставляет старые кнопки прежним обработчикам при выключенном AmneziaWG", async () => {
+    const h = harness();
+    await h.callback("ug");
+    await h.callback("gm");
+    expect(h.calls).toEqual([]);
+    expect(h.service.download).not.toHaveBeenCalled();
+  });
+
   it.each([[44, 200, "44"], [0, 100, "msk2"]] as const)("выдаёт тестовый файл только по отдельной кнопке · %s", async (slot, user, label) => {
     vi.stubEnv("GAME_RACING_PEER_KEY", "enabled");
     const h = harness([row({ slot, expiresAt: null })], user);
@@ -267,5 +279,133 @@ describe("Игровой конфиг · личный кабинет", () => {
     await h.callback("wg");
     expect(h.keys()[0].icon_custom_emoji_id).toBeUndefined();
     expect(h.keys()[0].text).toBe("🗂 Мои конфиги");
+  });
+});
+
+describe("Игровой конфиг · AmneziaWG для пользователей", () => {
+  beforeEach(() => {
+    vi.stubEnv("AWG_PUBLIC", "1");
+    vi.stubEnv("GAME_RACING_PEER_KEY", "old-racing-key");
+  });
+
+  it("показывает общие экраны AmneziaWG по новым и старым кнопкам без создания профилей", async () => {
+    const h = harness([]);
+    for (const [data, screen] of [
+      ["wg", awgHome()], ["ug", awgHome()], ["gm", awgHome()], ["wg|unknown", awgHome()],
+      ["wg|info", awgInfo()], ["wg|trouble", awgTrouble(config.contactUrl)], ["wg|help", awgGuide(config.contactUrl)],
+      ...["ios", "android", "windows", "linux", "macos"].map(d => ["wg|help|" + d, awgGuide(config.contactUrl, d)] as const),
+    ] as const) {
+      await h.callback(data);
+      expect(h.last()).toMatchObject({ text: screen.text, parse_mode: "HTML", reply_markup: screen.keyboard });
+    }
+    expect(h.service.listFor).not.toHaveBeenCalled();
+    await h.callback("wg|list");
+    expect(h.last().text).toContain("пока нет");
+    expect(h.last().text).toContain("AmneziaWG · 100 ₽");
+    expect(h.keys()[0].url).toBe(config.contactUrl);
+    expect(h.service.download).not.toHaveBeenCalled();
+  });
+
+  it("предлагает переход с WireGuard по запросу и сохраняет подписку, статус, цену и способ продления", async () => {
+    const h = harness();
+    h.service.legacyWireGuard.mockResolvedValue(true);
+    await h.callback("wg|card|44");
+    expect(h.service.legacyWireGuard).toHaveBeenCalledWith(44);
+    expect(h.last().text).toContain("Старый профиль WireGuard пока работает");
+    expect(h.last().text).toContain("Руль &amp; &lt;ПК&gt;");
+    expect(h.last().text).toContain("02.12.2099");
+    expect(h.last().text).toContain("Осталось дней");
+    expect(h.last().text).toContain("Статус · Активен");
+    expect(h.last().text).toContain("100 ₽ за календарный месяц");
+    expect(h.keys()[1]).toMatchObject({ text: "📥 Получить AmneziaWG", callback_data: "wg|file|44" });
+    expect(h.keys()[2]).toMatchObject({ url: config.contactUrl });
+    expect(JSON.stringify(h.keys())).not.toMatch(/awgp\||wg\|race/);
+    await h.callback("wg|race|44");
+    expect(h.last().text).toContain("Получить AmneziaWG");
+    expect(h.service.download).not.toHaveBeenCalled();
+    await h.callback("wg|file|44");
+    expect(h.service.download).toHaveBeenCalledWith("200", 44);
+    expect(h.last().document.filename).toBe("awg-44.conf");
+    expect(await h.last().document.toRaw()).toEqual(Buffer.from("test-file"));
+    expect(h.last().caption).toContain("AmneziaWG");
+    expect(h.last().caption).toContain("02.12.2099");
+    expect(h.last().chat_id).toBe(200);
+    expect(racingGameProfile).not.toHaveBeenCalled();
+  });
+
+  it("сохраняет страницы, переименование и получение бессрочного профиля без предложения оплатить", async () => {
+    const h = harness(Array.from({ length: 9 }, (_, i) => row({ slot: i + 1, expiresAt: null })));
+    await h.callback("wg|list|1");
+    expect(h.last().text).toContain("AmneziaWG");
+    expect(h.keys()[0].text).toContain("бессрочно");
+    expect(h.keys()[0].callback_data).toBe("wg|card|9");
+    await h.callback("wg|card|9");
+    expect(h.last().text).toContain("Бессрочный доступ");
+    expect(h.last().text).not.toMatch(/WireGuard|100 ₽/);
+    expect(h.keys()[1]).toMatchObject({ text: "📥 Получить файл", callback_data: "wg|file|9" });
+    expect(h.keys().slice(-2).map((b: any) => b.callback_data)).toEqual(["wg|list|1", "m"]);
+    expect(JSON.stringify(h.keys())).not.toMatch(/Оплатить|продлить|awgp\||wg\|race/);
+    await h.callback("wg|rename|9");
+    expect(h.last().text).toContain("AmneziaWG");
+    await h.text("Симулятор");
+    expect(h.service.rename).toHaveBeenCalledWith("200", 9, "Симулятор");
+    await h.callback("wg|file|9");
+    expect(h.last().caption).toContain("Бессрочный доступ");
+    expect(h.service.download).toHaveBeenCalledWith("200", 9);
+  });
+
+  it("запрещает доступ к служебному слоту, чужим профилям и чужим чатам", async () => {
+    const h = harness([row({ slot: 0 }), row()]);
+    for (const chat of [-100, 201]) {
+      for (const route of ["wg", "ug", "gm", "wg|file|44", "wg|race|44"]) {
+        await h.callback(route, chat);
+        expect(h.last().show_alert).toBe(true);
+      }
+    }
+    expect(h.service.listFor).not.toHaveBeenCalled();
+    await h.callback("wg|list");
+    expect(JSON.stringify(h.keys())).not.toContain("wg|card|0");
+    for (const data of ["wg|file|0", "wg|card|0", "wg|rename|0", "wg|race|0", "wg|file|55", "awgp|claim"]) {
+      await h.callback(data);
+    }
+    expect(h.service.download).not.toHaveBeenCalled();
+    expect(h.service.legacyWireGuard).not.toHaveBeenCalled();
+    expect(h.calls.some(c => c.method === "sendDocument")).toBe(false);
+  });
+
+  it("обрабатывает положительный слот владельца отдельно от его служебного профиля", async () => {
+    const h = harness([row({slot: 0}), row()], 100);
+    await h.callback("wg|file|0");
+    expect(h.service.download).not.toHaveBeenCalled();
+    await h.callback("wg|file|44");
+    expect(h.service.download).toHaveBeenCalledWith("100", 44);
+    expect(h.last().document.filename).toBe("awg-44.conf");
+  });
+
+  it.each([
+    [row({status: "expired"}), "Просрочен"],
+    [row({status: "suspended"}), "Приостановлен"],
+    [row({syncAction: "suspend"}), "Обновляется"],
+    [row({status: "revoked"}), "недоступен"],
+  ] as const)("перепроверяет доступ для старой кнопки · %s", async (profile, status) => {
+    const h = harness([profile]);
+    await h.callback("wg|file|44");
+    expect(h.last().text).toContain(status);
+    expect(h.service.download).not.toHaveBeenCalled();
+    expect(h.service.legacyWireGuard).not.toHaveBeenCalled();
+    expect(JSON.stringify(h.keys())).not.toMatch(/wg\|file|awgp\||wg\|race/);
+  });
+
+  it("не выводит ключи из ошибки файла и предлагает обратиться к администратору", async () => {
+    const h = harness();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      h.service.download.mockRejectedValueOnce(new Error("PrivateKey = test-secret"));
+      await h.callback("wg|file|44");
+      expect(h.last().text).toContain("Не удалось");
+      expect(h.keys().at(-1).url).toBe(config.contactUrl);
+      expect(JSON.stringify(h.calls)).not.toContain("test-secret");
+      expect(log).not.toHaveBeenCalled();
+    } finally { log.mockRestore(); }
   });
 });

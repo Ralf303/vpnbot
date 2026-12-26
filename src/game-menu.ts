@@ -1,4 +1,5 @@
 import { InlineKeyboard, InputFile, type Bot, type Context } from "grammy";
+import { awgGuide, awgHome, awgInfo, awgTrouble, type AwgScreen } from "./awg-view.js";
 import { racingGameProfile } from "./game-racing.js";
 import { DateTime } from "luxon";
 import type { AppConfig } from "./config.js";
@@ -47,7 +48,12 @@ async function show(ctx: Context, text: string, keyboard: InlineKeyboard): Promi
   }
 }
 
-async function showHome(ctx: Context): Promise<void> {
+function showAwg(ctx: Context, { text, keyboard }: AwgScreen) {
+  return show(ctx, text, keyboard);
+}
+
+async function showHome(ctx: Context, awg: boolean): Promise<void> {
+  if (awg) return showAwg(ctx, awgHome());
   const text = [
     "🎮 <b>Игровой конфиг · WireGuard</b>",
     "Здесь Вы можете получить игровые конфиги, проверить срок их действия и настроить WireGuard.",
@@ -144,9 +150,9 @@ function status(row: GameRow): [string, string] {
   return active(row) ? ["🟢", "Активен"] : ["🔴", "Просрочен"];
 }
 
-function list(ctx: Context, rows: GameRow[], config: AppConfig, requestedPage: number) {
+function list(ctx: Context, rows: GameRow[], config: AppConfig, requestedPage: number, awg: boolean) {
   if (!rows.length) {
-    return show(ctx, `📭 У Вас пока нет доступных игровых конфигов.\n\nWireGuard · ${PRICE}`,
+    return show(ctx, `📭 У Вас пока нет доступных игровых конфигов.\n\n${awg ? "AmneziaWG" : "WireGuard"} · ${PRICE}`,
       new InlineKeyboard().url("💬 Получить игровой конфиг", config.contactUrl).row().text("⬅️ В меню", "wg"));
   }
   const pages = Math.ceil(rows.length / PAGE_SIZE);
@@ -160,19 +166,21 @@ function list(ctx: Context, rows: GameRow[], config: AppConfig, requestedPage: n
   if (pages > 1) keys.text(`${page + 1}/${pages}`, `wg|list|${page}`);
   if (page < pages - 1) keys.text("➡️", `wg|list|${page + 1}`);
   if (pages > 1) keys.row();
-  return show(ctx, "🗂 Ваши игровые конфиги\n\n🟢 срок действует\n🔴 срок истёк\n⏸ приостановлен" +
+  const heading = awg ? "🗂 <b>Ваши игровые конфиги · AmneziaWG</b>" : "🗂 Ваши игровые конфиги";
+  return show(ctx, heading + "\n\n🟢 срок действует\n🔴 срок истёк\n⏸ приостановлен" +
     (rows.some(r => r.syncAction) ? "\n⏳ обновляется" : "") +
     `\n\nСтраница ${page + 1} из ${pages} · всего ${rows.length}`,
     keys.url("➕ Ещё один конфиг", config.contactUrl).row().text("⬅️ В меню", "wg"));
 }
 
-async function card(ctx: Context, row: GameRow, service: GameSubscriptionService, config: AppConfig, page: number) {
+async function card(ctx: Context, row: GameRow, service: GameSubscriptionService, config: AppConfig, page: number, awg: boolean) {
   const seen = await service.activity().then(times => times.get(row.slot)).catch(() => undefined);
   const stamp = seen ? DateTime.fromMillis(seen, { zone: config.timezone }).toFormat("dd.MM.yyyy HH:mm") : null;
   const [icon, state] = status(row);
   const lines = [
-    `🎮 Конфиг · ${escape(row.displayName)}`,
+    awg ? `🎮 <b>Конфиг · ${escape(row.displayName)}</b>` : `🎮 Конфиг · ${escape(row.displayName)}`,
     `${icon} Статус · ${state}`,
+    ...(awg ? ["🇩🇪 Германия · AmneziaWG"] : []),
     stamp ? `🔌 Последнее подключение · ${stamp}` : seen === 0 ? "⚪ Подключений пока не было" : "❔ Нет данных о последнем подключении",
     row.expiresAt ? `📅 Действует до ${formatDate(row.expiresAt.toISOString(), config.timezone)}` : "📅 Бессрочный доступ",
     ...(row.expiresAt && active(row) ? [`Осталось дней · ${daysUntilExpiry(row.expiresAt.toISOString(), config.timezone)}`] : []),
@@ -181,8 +189,12 @@ async function card(ctx: Context, row: GameRow, service: GameSubscriptionService
   const keys = new InlineKeyboard();
   if (row.slot !== 0) keys.text("✏️ Переименовать", `wg|rename|${row.slot}`).row();
   if (active(row)) {
-    keys.text("📥 Получить файл", `wg|file|${row.slot}`).row();
-    if (process.env.GAME_RACING_PEER_KEY)
+    const legacy = awg && await service.legacyWireGuard(row.slot);
+    if (legacy) {
+      lines.push("", "Старый профиль WireGuard пока работает. Для перехода нажмите «Получить AmneziaWG». Срок подписки сохранится.");
+    }
+    keys.text(legacy ? "📥 Получить AmneziaWG" : "📥 Получить файл", `wg|file|${row.slot}`).row();
+    if (!awg && process.env.GAME_RACING_PEER_KEY)
       keys.text("🏎 Файл для гонок (тест)", `wg|race|${row.slot}`).row();
   }
   if (row.expiresAt && row.slot !== 0) {
@@ -194,14 +206,25 @@ async function card(ctx: Context, row: GameRow, service: GameSubscriptionService
 }
 
 export function registerGameMenu(bot: Bot, service: GameSubscriptionService, appConfig: AppConfig): void {
-  bot.callbackQuery(/^wg(?:\||$)/, async ctx => {
+  bot.callbackQuery(/^(?:wg(?:\||$)|ug$|gm$)/, async (ctx, next) => {
+    const awg = process.env.AWG_PUBLIC === "1";
+    const data = ctx.callbackQuery.data;
+    // Buttons on older invitations must not issue a file under the old route or protocol.
+    const oldButton = data === "ug" || data === "gm";
+    if (oldButton && !awg) return next();
     const id = privateUser(ctx, service);
     if (!id) return ctx.answerCallbackQuery({ text: "Раздел недоступен.", show_alert: true });
     clearGameRename(id);
     await ctx.answerCallbackQuery();
-    const data = ctx.callbackQuery.data;
     try {
-      if (data === "wg") return await showHome(ctx);
+      if (data === "wg" || oldButton) return await showHome(ctx, awg);
+      if (awg && data === "wg|info") return await showAwg(ctx, awgInfo());
+      if (awg && data === "wg|trouble") return await showAwg(ctx, awgTrouble(appConfig.contactUrl));
+      if (/^wg\|help(?:\|[a-z]+)?$/.test(data)) {
+        const device = data.split("|")[2];
+        if (awg) return await showAwg(ctx, awgGuide(appConfig.contactUrl, device));
+        return await guide(ctx, appConfig.contactUrl, device);
+      }
       if (data === "wg|info") return await show(ctx, [
         "🎮 <b>Зачем нужен игровой конфиг?</b>",
         "WireGuard — отдельный VPN для онлайн-игр. Он может снизить задержку. Итоговый пинг зависит от Вашего подключения и расположения игрового сервера.",
@@ -216,17 +239,28 @@ export function registerGameMenu(bot: Bot, service: GameSubscriptionService, app
         "3. Включите только WireGuard. На телефоне попробуйте поменять Wi-Fi на мобильную сеть или наоборот.", "",
         "Если проблема сохранится, напишите администратору. Укажите устройство, название игры и время сбоя. Файл и ключи присылать не нужно.",
       ].join("\n"), new InlineKeyboard().url("💬 Написать администратору", appConfig.contactUrl).row().text("⬅️ Как установить", "wg|help"));
-      if (/^wg\|help(?:\|[a-z]+)?$/.test(data)) return await guide(ctx, appConfig.contactUrl, data.split("|")[2]);
       const page = /^wg\|list(?:\|(\d{1,5}))?$/.exec(data);
       const action = /^wg\|(card|file|race|rename)\|(0|[1-9]\d{0,8})$/.exec(data);
-      if (!page && !action) return await showHome(ctx);
+      if (!page && !action) return await showHome(ctx, awg);
+      // In public AmneziaWG mode only the dedicated owner middleware can access slot zero.
       const rows = (await service.listFor(id)).filter(row =>
-        row.status !== "revoked" && (row.slot > 0 || (row.slot === 0 && id === appConfig.adminTelegramId)));
-      if (!action) return await list(ctx, rows, appConfig, Number(page?.[1] ?? 0));
+        row.status !== "revoked" && (row.slot > 0 || (!awg && row.slot === 0 && id === appConfig.adminTelegramId)));
+      if (!action) return await list(ctx, rows, appConfig, Number(page?.[1] ?? 0), awg);
       const index = rows.findIndex(row => row.slot === Number(action[2]));
       const row = rows[index];
       if (!row) return await show(ctx, "Игровой конфиг недоступен.", back());
-      if ((action[1] === "file" || action[1] === "race") && active(row)) {
+      // A stale racing button opens the current card. Only an explicit file request starts the transition.
+      if ((action[1] === "file" || (!awg && action[1] === "race")) && active(row)) {
+        if (awg) {
+          const file = await service.download(id, row.slot);
+          const expiry = row.expiresAt ? "Действует до " + formatDate(row.expiresAt.toISOString(), appConfig.timezone) : "Бессрочный доступ";
+          await ctx.replyWithDocument(new InputFile(file, `awg-${row.slot}.conf`), {
+            caption: `🎮 Конфиг «${row.displayName}» · AmneziaWG\n🇩🇪 Германия · ${expiry}\n\n` +
+              "Если этот профиль уже работает, импортировать файл повторно не нужно. Не передавайте файл другим людям.",
+            reply_markup: new InlineKeyboard().text("📖 Как установить", "wg|help").row().text("🗂 Мои конфиги", "wg|list"),
+          });
+          return;
+        }
         const race = action[1] === "race";
         const file = race
           ? process.env.GAME_RACING_PEER_KEY && racingGameProfile(await service.download(id, row.slot))
@@ -249,14 +283,14 @@ export function registerGameMenu(bot: Bot, service: GameSubscriptionService, app
         return;
       }
       if (action[1] === "rename" && row.slot !== 0) {
-        const prompt = await ctx.reply(`✏️ Отправьте новое название для «${row.displayName}». Не более 40 символов. Имя в приложении WireGuard останется прежним.`, {
+        const prompt = await ctx.reply(`✏️ Отправьте новое название для «${row.displayName}». Не более 40 символов. Имя в приложении ${awg ? "AmneziaWG" : "WireGuard"} останется прежним.`, {
           reply_markup: new InlineKeyboard().text("Отменить", `wg|card|${row.slot}`),
         });
         renames.set(id, { slot: row.slot, name: row.displayName, createdAt: +row.createdAt,
           messageId: prompt.message_id, deadline: Date.now() + RENAME_TTL });
         return;
       }
-      await card(ctx, row, service, appConfig, Math.floor(index / PAGE_SIZE));
+      await card(ctx, row, service, appConfig, Math.floor(index / PAGE_SIZE), awg);
     } catch {
       await ctx.reply("Не удалось открыть игровой конфиг. Попробуйте ещё раз или напишите администратору.", {
         reply_markup: back().row().url("💬 Написать администратору", appConfig.contactUrl),

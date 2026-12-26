@@ -14,6 +14,7 @@ import type { GameSubscriptionService } from "./game-subscription.js";
 import { registerGameMenu, clearGameRename, handleGameRename } from "./game-menu.js";
 import { registerAwgPilot } from "./awg-menu.js";
 import { pilotEnabled } from "./awg-pilot.js";
+import { publicAwg } from "./awg-gateway.js";
 import { registerGameAdmin, clearGameAdminText, handleGameAdminText } from "./game-admin.js";
 import type { GameProfileService } from "./game-profile-service.js";
 import { EgressAdmin, type EmergencyReply } from "./egress-admin.js";
@@ -137,8 +138,8 @@ export function createBot(
     const overview = source && target ? await adminOverview(db,
       migrationSnapshot(db, trafficService, gameProfiles, source, target)).catch(() => null) : null;
     const view = overview ?? await adminMenu(db, Boolean(appConfig.gameAdminProfilePath), gameProfiles?.pilot, Boolean(subscriptions));
-    if (subscriptions && overview) view.keyboard.row().text("🎮 WireGuard · обзор", "wgstats").primary();
-    if (subscriptions && pilotEnabled()) view.keyboard.row().text("🇩🇪 AmneziaWG · тест переезда", "awgp|stats");
+    if (subscriptions && overview) view.keyboard.row().text(publicAwg() ? "🎮 AmneziaWG · обзор" : "🎮 WireGuard · обзор", "wgstats").primary();
+    if (subscriptions && pilotEnabled()) view.keyboard.row().text(publicAwg() ? "🇩🇪 Мой AmneziaWG" : "🇩🇪 AmneziaWG · тест переезда", "awgp|stats");
     if (refresh) await edit(ctx, view.text, view.keyboard, undefined, true);
     else await ctx.reply(view.text, { reply_markup:view.keyboard, parse_mode:"HTML", protect_content:true });
   });
@@ -1449,7 +1450,7 @@ export function createBot(
   });
 
   bot.callbackQuery(/^aug\|(\d+)$/, async (ctx) => {
-    if (subscriptions) return showAlert(ctx,"Откройте управление WireGuard в карточке пользователя.");
+    if (subscriptions) return showAlert(ctx,publicAwg() ? "Откройте управление AmneziaWG в карточке пользователя." : "Откройте управление WireGuard в карточке пользователя.");
     if (!isAdmin(ctx, appConfig) || ctx.chat?.type !== "private") return showAlert(ctx, "Недостаточно прав.");
     const user = await db.getUserById(Number(ctx.match[1]));
     if (!user) return showAlert(ctx, "Пользователь не найден.");
@@ -1960,7 +1961,7 @@ async function adminMenu(db:AppDatabase, gameProfileReady=false, gamePilot=false
     .row()
     .text("🌍 Аварийное управление", "eg_list")
     .row();
-  if (subscribed) keyboard.text("🎮 Управление WireGuard", "wgstats").primary().row();
+  if (subscribed) keyboard.text(publicAwg() ? "🎮 Управление AmneziaWG" : "🎮 Управление WireGuard", "wgstats").primary().row();
   else if (gamePilot) keyboard.text("🎮 Новый игровой профиль", "gpm").row();
   else if (gameProfileReady) keyboard.text("🎮 Игровой профиль", "gp").row();
   keyboard
@@ -2150,7 +2151,7 @@ async function showAdminUser(
   keyboard.text("🔗 Привязать старый конфиг", `ab|${user.id}`).row();
   const gameRows = subscriptions ? await subscriptions.list(user.id) : [];
   const gameCount = gameRows.length;
-  const gameLabel = pilotEnabled() && gameRows.some(r => r.slot === 0) ? "Игровые VPN" : "WireGuard";
+  const gameLabel = publicAwg() ? "AmneziaWG" : pilotEnabled() && gameRows.some(r => r.slot === 0) ? "Игровые VPN" : "WireGuard";
   if (subscriptions) keyboard.text(`🎮 ${gameLabel} · ${gameCount}`, `wga|${user.id}`).primary().row();
   else if (gameReady) keyboard.text(user.gameEnabled ? "🎮 Отключить игровой профиль" : "🎮 Открыть игровой профиль", `aug|${user.id}`).row();
   keyboard.text("🔎 Новый поиск", "as").text("🛠 Админ-панель", "a");

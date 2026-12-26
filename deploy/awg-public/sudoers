@@ -1,0 +1,1 @@
+vpnbot-awg ALL=(root) NOPASSWD: /opt/awg-pilot/members.py ""

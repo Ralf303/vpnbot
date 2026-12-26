@@ -1,0 +1,14 @@
+services:
+  bot:
+    environment:
+      AWG_PUBLIC: "1"
+      GAME_SUBSCRIPTIONS: all
+      GAME_EXPIRY_ENABLED: "true"
+      GAME_NOTICES_ENABLED: "false"
+    volumes:
+      - type: bind
+        source: ./secrets/awg_service
+        target: /run/secrets/awg_service
+        read_only: true
+        bind:
+          create_host_path: false

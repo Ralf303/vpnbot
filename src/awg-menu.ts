@@ -4,6 +4,7 @@ import type { AppConfig } from "./config.js";
 import type { AppDatabase } from "./database.js";
 import type { GameSubscriptionService } from "./game-subscription.js";
 import { AwgPilot, pilotEnabled } from "./awg-pilot.js";
+import { publicAwg } from "./awg-gateway.js";
 import { awgAnnouncement, awgCard, awgGuide, awgHome, awgInfo, awgTrouble, type AwgScreen } from "./awg-view.js";
 
 type State = Awaited<ReturnType<AwgPilot["state"]>>;
@@ -17,6 +18,13 @@ const greeting = (claimed: boolean) => {
 
 function dashboard(s: State, zone: string): AwgScreen {
   const stamp = (value: number | Date) => DateTime.fromMillis(+value, {zone}).toFormat("dd.MM.yyyy HH:mm:ss");
+  if (publicAwg()) return {
+    text: ["🎮 <b>Мой AmneziaWG</b>", "🇩🇪 " + s.name + " · бессрочно",
+      s.last === null ? "❔ Нет свежих данных с сервера" : s.last ? "🔌 Последний обмен ключами · " + stamp(s.last) : "⚪ Подключений пока нет",
+      "Старый профиль WireGuard сохранён."].join("\n\n"),
+    keyboard: new InlineKeyboard().text("🎮 Мой конфиг", "wg|card|0").text("🔄 Обновить", "awgp|stats").row()
+      .text("⬅️ Админ-панель", "adm"),
+  };
   const after = s.last && s.delivered && s.last > +s.delivered;
   return {
     text: [
@@ -66,6 +74,7 @@ export function registerAwgPilot(bot: Bot, config: AppConfig, db: AppDatabase, s
     const list = /^wg\|list(?:\|\d{1,5})?$/.test(data);
     const card = /^wg\|(card|file|race|rename)\|0$/.test(data);
     const help = /^wg\|help(?:\|[a-z]+)?$/.test(data);
+    if (publicAwg() && (help || ["wg","wg|info","wg|trouble"].includes(data))) return next();
     if (!specific && !list && !card && !help && !["wg","wg|info","wg|trouble","wgac|0"].includes(data)) return next();
     await ctx.answerCallbackQuery().catch(() => {});
     try {
@@ -75,6 +84,7 @@ export function registerAwgPilot(bot: Bot, config: AppConfig, db: AppDatabase, s
       const show = (v: AwgScreen, separate = false) => render(ctx, v, separate);
       if (data === "awgp|stats" || data === "wgac|0") return await show(dashboard(state, config.timezone));
       if (data === "awgp|preview") {
+        if (publicAwg()) return await show(awgHome());
         await show(greeting(!!state.claimed), true);
         await pilot.remember("invited");
         return;
@@ -86,9 +96,9 @@ export function registerAwgPilot(bot: Bot, config: AppConfig, db: AppDatabase, s
         return await show(awgGuide(config.contactUrl, data.split("|")[2]), data === "awgp|guide");
       if (list) {
         const keys = new InlineKeyboard().text("🟢 " + profile + " · бессрочно", "wg|card|0").row();
-        if (!state.claimed) keys.text("🚀 Получить обновление", "awgp|claim").row();
+        if (!state.claimed && !publicAwg()) keys.text("🚀 Получить обновление", "awgp|claim").row();
         for (const other of await service.listFor(id)) {
-          if (other.slot > 0) keys.text("WireGuard · " + other.displayName, "wg|card|" + other.slot).row();
+          if (other.slot > 0) keys.text((publicAwg() ? "AmneziaWG · " : "WireGuard · ") + other.displayName, "wg|card|" + other.slot).row();
         }
         keys.url("➕ Ещё один конфиг", config.contactUrl).row().text("⬅️ В меню", "wg");
         return await show({text: "🗂 <b>Ваши игровые конфиги</b>\n\n🇩🇪 AmneziaWG · Германия\nСтарый профиль WireGuard пока работает.", keyboard: keys});

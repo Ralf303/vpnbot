@@ -6,6 +6,7 @@ import type { GameProfile, Prisma } from "./generated/prisma/client.js";
 import type { GameProfileService } from "./game-profile-service.js";
 import { massExtensionPeriod } from "./mass-extension.js";
 import { daysUntilExpiry, expiryFromDate, extendedExpiryDate } from "./time.js";
+import { AwgGateway, publicAwg } from "./awg-gateway.js";
 
 type Tx = Prisma.TransactionClient;
 type Gateway = Pick<GameProfileService, "control" | "activity">;
@@ -49,19 +50,35 @@ const txOptions = {timeout: 65000, maxWait: 10000};
 
 export class GameSubscriptionService {
   constructor(private readonly db: AppDatabase, private readonly server: Gateway,
-    private readonly config: Pick<AppConfig,"adminTelegramId"|"timezone">) {}
+    private readonly config: Pick<AppConfig,"adminTelegramId"|"timezone">,
+    private readonly awg: Pick<AwgGateway,"control"|"activity"> | undefined = publicAwg() ? new AwgGateway() : undefined) {}
 
   visibleFor(id: string) {
     return gameMode() === "all" || (gameMode() === "pilot" && id === this.config.adminTelegramId);
   }
   async inventory() {
-    const raw = await this.server.control("inventory", 0);
+    const raw = await (this.awg ?? this.server).control("inventory", 0);
     return inventory.parse(JSON.parse(raw.toString("utf8")));
   }
-  activity() { return this.server.activity(true); }
+  activity() { return this.awg ? this.awg.activity() : this.server.activity(true); }
+
+  // Only legacy WireGuard profiles have a Moscow migration row. New AWG peers never get one.
+  async legacyWireGuard(slot: number) {
+    return !!this.awg && slot > 0 && !!await this.db.prisma.gameMigration.findUnique({where:{slot}});
+  }
+
+  private async issueAwg(tx: Tx, row: GameProfile) {
+    if (!this.awg || row.slot <= 0) throw Error("Нет доступа");
+    const requestId = `awg:profile:${row.slot}:${row.userId}:${row.createdAt.toISOString()}`;
+    const issued = await tx.gameEvent.findUnique({where:{requestId}});
+    const file = await this.awg.control(issued ? "get" : "enable",row.slot);
+    if (!issued) await tx.gameEvent.create({data:{requestId,slot:row.slot,action:"awg-profile"}});
+    return file;
+  }
 
   // Explicit maintenance operation only. No sending, key creation or changes to wg.
   async importExisting(apply = false, now = DateTime.now()) {
+    if (this.awg) throw Error("Импорт WireGuard завершён");
     const live = await this.inventory();
     return this.db.prisma.$transaction(async tx => {
       await mutations(tx);
@@ -125,10 +142,10 @@ export class GameSubscriptionService {
       await lock(tx,slot);
       const row = await tx.gameProfile.findFirstOrThrow({where:{slot,user:{telegramId}}});
       if ((!slot && telegramId!==this.config.adminTelegramId) || !this.available(row)) throw Error("Нет доступа");
-      const file = await this.server.control(row.issued?"get":"enable",slot);
+      const file = this.awg ? await this.issueAwg(tx,row) : await this.server.control(row.issued?"get":"enable",slot);
       if (!row.issued) {
         await tx.gameProfile.update({where:{slot},data:{issued:true}});
-        await tx.gameMigration.upsert({where:{slot},create:{slot},update:{}});
+        if (!this.awg) await tx.gameMigration.upsert({where:{slot},create:{slot},update:{}});
       }
       return file;
     },txOptions);
@@ -143,7 +160,16 @@ export class GameSubscriptionService {
       const op = row.syncAction;
       if (!op) return row;
       if (op!=="enable" && op!=="disable" && op!=="suspend" && op!=="resume") throw Error("Неизвестная операция");
-      await this.server.control(op,slot);
+      if (!this.awg) await this.server.control(op,slot);
+      else if (op === "enable") await this.issueAwg(tx,row);
+      else {
+        const legacy = await tx.gameMigration.findUnique({where:{slot}});
+        const work = [this.awg.control(op,slot)];
+        if (legacy) work.push(this.server.control(op,slot));
+        // Keep the committed intent for retry if either side is temporarily down.
+        const results = await Promise.allSettled(work);
+        if (results.some(x=>x.status==="rejected")) throw Error("Синхронизация игрового конфига не завершена");
+      }
       if (op==="disable") await tx.gameMigration.deleteMany({where:{slot}});
       return tx.gameProfile.update({where:{slot},data:{syncAction:null,issued:op!=="disable"}});
     },txOptions);
@@ -159,7 +185,7 @@ export class GameSubscriptionService {
         return previous.slot;
       }
       if (existing || !requestId || (expiresAt!==null && !(expiresAt.getTime()>Date.now()))) throw Error("Неверные данные");
-      const count = await tx.gameProfile.count({where:{OR:[{status:{not:"revoked"}},{syncAction:"disable"}]}});
+      const count = await tx.gameProfile.count({where:{...(this.awg?{slot:{gt:0}}:{}), OR:[{status:{not:"revoked"}},{syncAction:"disable"}]}});
       if (count>=252) throw Error("Нет свободных адресов");
       const row = await tx.gameProfile.create({data:{userId,displayName:label(name),expiresAt,syncAction:"enable"}});
       await tx.gameEvent.create({data:{requestId,slot:row.slot,action:"create",afterAt:expiresAt}});

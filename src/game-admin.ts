@@ -28,6 +28,8 @@ type Draft = { step: Step; key: string; until: number; service: GameSubscription
 const drafts = new Map<string, Draft>();
 const running = new Set<string>();
 const pageSize = 8;
+const publicAwg = () => process.env.AWG_PUBLIC === "1";
+const protocol = () => publicAwg() ? "AmneziaWG" : "WireGuard";
 
 export function clearGameAdminText(telegramId: string): void {
   drafts.delete(telegramId);
@@ -95,7 +97,7 @@ class GameAdmin {
 
   private async owner(userId: number): Promise<string> {
     const user = await this.db.getUserById(userId);
-    if (!user) throw new Error("Missing WireGuard owner");
+    if (!user) throw new Error("Missing game profile owner");
     return escape(user.username ? "@" + user.username : user.firstName) + ` · ID <code>${userId}</code>`;
   }
 
@@ -117,15 +119,21 @@ class GameAdmin {
       keys.row();
     }
     keys.text("➕ Выдать игровой конфиг", `wgax|new|${userId}`).primary().row()
-      .text("👤 К пользователю", `au|${userId}`).text("📊 WireGuard", "wgstats");
+      .text("👤 К пользователю", `au|${userId}`).text("📊 " + protocol(), "wgstats");
     await show(this.ctx, [
-      pilotEnabled() && profiles.some(p => p.slot === 0) ? "🎮 <b>Игровые конфиги</b>" : "🎮 <b>Игровые конфиги WireGuard</b>", owner, "",
+      pilotEnabled() && profiles.some(p => p.slot === 0) ? "🎮 <b>Игровые конфиги</b>" : `🎮 <b>Игровые конфиги ${protocol()}</b>`, owner, "",
       profiles.length ? `Всего <b>${profiles.length}</b> · выберите конфиг для управления.` : "У пользователя пока нет игровых конфигов.",
     ].join("\n"), keys);
   }
 
   private async card(row: GameRow, notice = ""): Promise<void> {
-    const [owner, activity] = await Promise.all([this.owner(row.userId), this.service.activity().catch(() => null)]);
+    const awg = row.slot > 0 && publicAwg();
+    const [owner, activity, legacy] = await Promise.all([
+      this.owner(row.userId),
+      this.service.activity().catch(() => null),
+      awg && row.status === "active" && !row.syncAction && (!row.expiresAt || +row.expiresAt > Date.now()) &&
+        this.service.legacyWireGuard(row.slot).catch(() => false),
+    ]);
     const seen = activity?.get(row.slot);
     const last = seen === undefined ? "нет данных" : !seen ? "ещё не было" :
       DateTime.fromMillis(seen, { zone: this.config.timezone }).toFormat("dd.MM.yyyy HH:mm");
@@ -144,9 +152,10 @@ class GameAdmin {
       .text("👤 К пользователю", `au|${row.userId}`).text("🛠 Админ-панель", "a");
     await show(this.ctx, [
       ...(notice ? [notice, ""] : []),
-      `🎮 <b>${escape(row.displayName)}</b> · WireGuard`, owner, "",
+      `🎮 <b>${escape(row.displayName)}</b> · ${awg ? "AmneziaWG" : "WireGuard"}`, owner, "",
       status(row), `Срок   <b>${this.date(row.expiresAt)}</b>`,
-      ...(row.issued === false ? ["📥 Файл ещё не получен на новой Москве"] : []),
+      ...(row.issued === false ? [awg ? "📥 Файл AmneziaWG ещё не получен" : "📥 Файл ещё не получен на новой Москве"] : []),
+      ...(legacy ? ["Старый WireGuard сохранён"] : []),
       ...(row.syncAction ? ["⏳ Ожидается синхронизация"] : []),
       `Создан   ${this.date(row.createdAt)}`, `Последнее соединение   ${last}`,
       row.slot === 0 ? "🔒 Служебный профиль · только просмотр" : `Номер профиля   <code>${row.slot}</code>`,
@@ -156,7 +165,7 @@ class GameAdmin {
   private async stats(): Promise<void> {
     const s = await this.service.stats();
     await show(this.ctx, [
-      "🎮 <b>WireGuard · обзор</b>", "",
+      `🎮 <b>${protocol()} · обзор</b>`, "",
       `Пользователи   <b>${s.users}</b>   ·   Конфиги   <b>${s.total}</b>`,
       `🟢 Активны   <b>${s.active}</b>   ·   Из них бессрочно   <b>${s.permanent}</b>`,
       `⏳ Истекают сегодня или в ближайшие 3 дня   <b>${s.soon}</b>`,
@@ -166,14 +175,14 @@ class GameAdmin {
       `Свободные адреса   <b>${s.free ?? "нет данных"}</b>`, "",
       `<blockquote>Потенциал за месяц   <b>${s.monthly.toLocaleString("ru-RU")} ₽</b>\nПо 100 ₽ за активный конфиг с датой окончания.</blockquote>`,
     ].join("\n"), new InlineKeyboard()
-      .text("📅 Продлить активные WireGuard", "wgax|bulk").primary().row()
+      .text("📅 Продлить активные " + protocol(), "wgax|bulk").primary().row()
       .text("🔎 Найти клиента", "as").text("🔄 Обновить", "wgstats").row()
       .text("🛠 Админ-панель", "a"));
   }
 
   private async periods(target: Target): Promise<void> {
     const key = this.save({ kind: "period", target });
-    const title = "slot" in target ? `Изменить срок WireGuard для «${target.displayName}»` : `Выдать игровой конфиг «${target.name}»`;
+    const title = "slot" in target ? `Изменить срок ${protocol()} для «${target.displayName}»` : `Выдать игровой конфиг «${target.name}»`;
     const text = !("slot" in target)
       ? "Срок считается с сегодняшнего дня."
       : target.expiresAt
@@ -228,7 +237,7 @@ class GameAdmin {
     if (operation.kind === "change" && operation.action === "revoke") keys.text("⛔ Подтвердить отзыв", `wgax|ok|${key}`).danger();
     else keys.text("✅ Подтвердить", `wgax|ok|${key}`).success();
     keys.row().text("❌ Отмена", target ? back(target) : "wgstats");
-    await show(this.ctx, ["<b>Подтверждение · WireGuard</b>", "", ...who, detail].join("\n"), keys);
+    await show(this.ctx, [`<b>Подтверждение · ${protocol()}</b>`, "", ...who, detail].join("\n"), keys);
   }
 
   private async apply(operation: Operation, key: string): Promise<void> {
@@ -238,7 +247,7 @@ class GameAdmin {
         return show(this.ctx, "Количество активных конфигов изменилось. Проверьте статистику заново.", cancel("wgstats"));
       const changed = await this.service.extendAll(operation.days, requestId);
       return show(this.ctx, `✅ Продлено игровых конфигов   <b>${changed}</b>\nДобавлено по ${operation.days} дн.`,
-        new InlineKeyboard().text("📊 WireGuard", "wgstats").text("🛠 Админ-панель", "a"));
+        new InlineKeyboard().text("📊 " + protocol(), "wgstats").text("🛠 Админ-панель", "a"));
     }
     if (operation.kind === "create") {
       const { target, expiresAt } = operation;
@@ -279,7 +288,7 @@ class GameAdmin {
       if (data === "wgstats") return await this.stats();
       if (data === "wgax|bulk") {
         this.save({ kind: "bulkDays" });
-        return await show(this.ctx, "📅 <b>Продление WireGuard</b>\n\nОтправьте число дней от 1 до 3650. Продление затронет только активные игровые конфиги с датой окончания.",
+        return await show(this.ctx, `📅 <b>Продление ${protocol()}</b>\n\nОтправьте число дней от 1 до 3650. Продление затронет только активные игровые конфиги с датой окончания.`,
           new InlineKeyboard().text("+7 дней", "wgax|bulk|7").text("+14 дней", "wgax|bulk|14").text("+30 дней", "wgax|bulk|30").row().text("❌ Отмена", "wgstats"));
       }
       if (action === "bulk" && key && parseExtensionDays(key)) return await this.bulk(Number(key));
@@ -358,7 +367,7 @@ class GameAdmin {
 
 async function failure(ctx: Context): Promise<void> {
   await ctx.reply("Не удалось подтвердить результат. Проверьте состояние игрового конфига перед повтором.", {
-    reply_markup: new InlineKeyboard().text("📊 WireGuard", "wgstats").text("🛠 Админ-панель", "a"),
+    reply_markup: new InlineKeyboard().text("📊 " + protocol(), "wgstats").text("🛠 Админ-панель", "a"),
   });
 }
 

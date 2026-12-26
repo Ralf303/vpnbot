@@ -1,0 +1,20 @@
+[Unit]
+Description=One-time Telegram announcement for gaming VPN
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+ConditionPathExists=!/var/lib/vpnbot-awg-launch/complete
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=root
+StateDirectory=vpnbot-awg-launch
+StateDirectoryMode=0700
+ExecCondition=/usr/bin/python3 -I -c "import sys,time; sys.exit(time.time() < 1798272000)"
+ExecStart=/usr/bin/docker exec app-bot-1 node dist/awg-launch.js --run
+ExecStartPost=/usr/bin/touch /var/lib/vpnbot-awg-launch/complete
+Restart=on-failure
+RestartSec=60
+TimeoutStartSec=infinity
+UMask=0077
+NoNewPrivileges=true

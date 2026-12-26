@@ -69,7 +69,7 @@ export function awgCard(
   const keyboard = new InlineKeyboard();
   // The original administrator slot is read-only and has no renewal flow.
   if (slot > 0) keyboard.text("✏️ Переименовать", `wg|rename|${slot}`).row();
-  if (canGet) keyboard.text("📥 Получить файл", "awgp|file").row();
+  if (canGet) keyboard.text("📥 Получить файл", slot === 0 ? "awgp|file" : `wg|file|${slot}`).row();
   if (slot > 0 && contact) keyboard.url(canGet ? "💳 Оплатить или продлить" : "💳 Продлить", contact).row();
   return {
     text: lines.join("\n"),
@@ -119,7 +119,7 @@ export function awgGuide(contact: string, device?: string): AwgScreen {
       text: [
         `<b>AmneziaWG · ${label}</b>`, "", keep, "",
         `1. ${install}`,
-        "2. Сохраните файл <code>.conf</code> из Telegram. Чтобы скачать его, откройте «Мои конфиги», выберите игровой конфиг и нажмите «Получить файл».",
+        "2. Сохраните файл <code>.conf</code> из Telegram. В разделе «Мои конфиги» выберите игровой конфиг и нажмите «Получить файл» или «Получить AmneziaWG».",
         `3. ${load}`,
         `4. ${connect}`,
         "", "Проверяйте новый профиль между играми. Используйте только один VPN одновременно. Никому не передавайте файл с Вашим личным ключом.",
