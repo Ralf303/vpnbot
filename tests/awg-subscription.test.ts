@@ -5,7 +5,8 @@ import type { AwgGateway } from "../src/awg-gateway.js";
 import type { AppConfig } from "../src/config.js";
 import type { AppDatabase } from "../src/database.js";
 import { registerGameMenu } from "../src/game-menu.js";
-import { GameNotices } from "../src/game-notices.js";
+import { registerGameAdmin } from "../src/game-admin.js";
+import { gameIssueId, GameNotices } from "../src/game-notices.js";
 import { GameSubscriptionService } from "../src/game-subscription.js";
 import { createCleanDatabase } from "./database-fixture.js";
 
@@ -91,6 +92,73 @@ afterEach(async () => {
 });
 
 describe("Игровые подписки AmneziaWG", () => {
+  it.each([false,true])("сразу после выдачи уведомляет владельца и открывает конкретный конфиг, бессрочно %s", async permanent => {
+    vi.useRealTimers();
+    vi.stubEnv("GAME_NOTICES_ENABLED", "true");
+    const previous = await service.create(userId, null, null, "tg:wg:old");
+    const bot = new Bot("test");
+    bot.botInfo = { id: 999, is_bot: true, first_name: "Test", username: "test_bot" } as typeof bot.botInfo;
+    type Message = {chat_id:string|number; text:string; reply_markup:{inline_keyboard:{text:string;callback_data:string}[][]}};
+    const messages: Message[] = [];
+    const edits: Message[] = [];
+    bot.api.config.use(async (_prev, method, payload) => {
+      if (method === "sendMessage") messages.push(payload as Message);
+      else if (method === "editMessageText") edits.push(payload as Message);
+      else expect(method).toBe("answerCallbackQuery");
+      return {ok:true,result:true} as any;
+    });
+    registerGameMenu(bot, service, config);
+    registerGameAdmin(bot, service, config, db);
+    let seq=0;
+    const press = (actor:number, data:string) => bot.handleUpdate({update_id:++seq, callback_query:{
+      id:String(seq), chat_instance:"1", data, from:{id:actor,first_name:"Local",is_bot:false},
+      message:{date:1,message_id:seq,text:"menu",chat:{id:actor,type:"private",first_name:"Local"}},
+    }});
+    const button = (text:string) => edits.at(-1)!.reply_markup.inline_keyboard.flat().find(b=>b.text.includes(text))!.callback_data;
+    await press(100,"wgax|new|"+userId);
+    await press(100,button(permanent ? "Бессрочно" : "+30 дней"));
+    if (permanent) {
+      expect(messages).toHaveLength(0);
+      await press(100,button("Подтвердить"));
+    }
+    const row=(await service.list(userId)).find(r=>r.slot!==previous.slot)!;
+    expect(messages).toHaveLength(1);
+    const sent=messages[0]!;
+    expect(sent.chat_id).toBe("200");
+    expect(sent.text).toContain("✅ Новый игровой конфиг готов.");
+    expect(sent.text).toContain("«Игровой #2» действует " + (permanent ? "бессрочно." : "до "));
+    expect(sent.reply_markup.inline_keyboard).toEqual([
+      [{text:"🔎 Открыть конфиг",callback_data:"wg|card|"+row.slot}],
+      [{text:"🏠 Главное меню",callback_data:"m"}],
+    ]);
+    const open=sent.reply_markup.inline_keyboard[0]![0]!.callback_data;
+    await press(300,open);
+    expect(edits.at(-1)?.text).toContain("недоступен");
+    await press(200,open);
+    expect(edits.at(-1)?.text).toContain("Игровой #2");
+    expect(button("Получить файл")).toBe("wg|file|"+row.slot);
+    await new GameNotices(bot,db,config).run();
+    expect(messages).toHaveLength(1);
+  });
+
+  it("дожидается восстановления выдачи после сбоя, не дублирует при одновременных проверках", async () => {
+    vi.useRealTimers();
+    vi.stubEnv("GAME_NOTICES_ENABLED","true");
+    const sendMessage=vi.fn().mockResolvedValue(undefined);
+    const bot={api:{sendMessage}} as unknown as Bot;
+    const notices=new GameNotices(bot,db,config);
+    const id=gameIssueId(userId,"retry");
+    awg.control.mockRejectedValueOnce(new Error("offline"));
+    await expect(service.create(userId,null,null,id)).rejects.toThrow("offline");
+    await notices.run();
+    expect(sendMessage).not.toHaveBeenCalled();
+    await restart().reconcile();
+    await Promise.all([notices.sendReady(id),new GameNotices(bot,db,config).run()]);
+    await new GameNotices(bot,db,config).run();
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendMessage.mock.calls[0]![0]).toBe("200");
+  });
+
   it("выдаёт один AWG при одновременных запросах, сохраняя исходный WG и срок", async () => {
     const { row, oldFile } = await seedLegacy();
     const { slot } = row;

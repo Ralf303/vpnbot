@@ -3,7 +3,7 @@ import { DateTime } from "luxon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/config.js";
 import type { AppDatabase } from "../src/database.js";
-import { GameNotices } from "../src/game-notices.js";
+import { GameNotices, gameIssueId } from "../src/game-notices.js";
 import { createCleanDatabase } from "./database-fixture.js";
 
 const config = {
@@ -151,6 +151,42 @@ describe("Уведомления WireGuard", () => {
     expect(sendMessage.mock.calls[0]![1]).toContain("ПК3» — до 29.01.2027");
     expect(sendMessage.mock.calls[0]![1]).toContain("ПК4» — до 29.01.2027");
     expect(sendMessage.mock.calls[0]![1]).not.toMatch(/ПК1|ПК2|оплат/);
+  });
+
+  it("не отправляет старые выдачи, чужие, отозванные, недоступные и ещё не готовые профили", async () => {
+    for (const slot of [1,2,3,4,5,6,7,8]) {
+      await db.prisma.gameProfile.create({data:{
+        slot, userId, displayName:"Test", issued:slot!==4, status:slot===5?"revoked":"active",
+        expiresAt:slot===6 ? expiry(-1) : null,
+      }});
+      await db.prisma.gameEvent.create({data:{
+        requestId:slot===1?"tg:wg:old":gameIssueId(slot===2?userId+1:userId,String(slot)),
+        action:slot===3?"extend":"create",slot,createdAt:slot===7?now.minus({days:2}).toJSDate():now.toJSDate(),
+      }});
+    }
+    await db.prisma.messengerIdentity.updateMany({data:{canMessage:false}});
+    await job.run(now);
+    expect(sendMessage).not.toHaveBeenCalled();
+    await db.prisma.messengerIdentity.updateMany({data:{canMessage:true}});
+    await job.run(now);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendMessage.mock.calls[0]![2]).toMatchObject({reply_markup:{inline_keyboard:[
+      [{callback_data:"wg|card|8"}],[{callback_data:"m"}],
+    ]}});
+  });
+
+  it("повторяет уведомление о выдаче после 429 без дубля после полуночи", async () => {
+    vi.spyOn(console,"error").mockImplementation(()=>undefined);
+    const requestId = gameIssueId(userId,"limited");
+    await db.prisma.gameProfile.create({data:{userId,slot:11,displayName:"Руль",issued:true}});
+    await db.prisma.gameEvent.create({data:{slot:11,action:"create",requestId,createdAt:now.toJSDate()}});
+    sendMessage.mockRejectedValueOnce(new GrammyError("busy",
+      {ok:false,error_code:429,description:"retry later"},"sendMessage",{}));
+    await job.sendReady(requestId,now);
+    await job.run(now.plus({minutes:5}));
+    await job.run(now.plus({hours:16}));
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(await db.prisma.gameNotice.count({where:{kind:"ready"}})).toBe(1);
   });
 
   it("уведомляет об окончании только после фактической приостановки", async () => {

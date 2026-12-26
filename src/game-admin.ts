@@ -8,6 +8,7 @@ import type { GameRow, GameSubscriptionService } from "./game-subscription.js";
 import { massExtensionPeriod, parseExtensionDays } from "./mass-extension.js";
 import { expiryFromDate, extendedExpiryDate } from "./time.js";
 import { adminTermKeyboard, presetDuration } from "./admin-terms.js";
+import { gameIssueId, GameNotices } from "./game-notices.js";
 
 type NewProfile = { userId: number };
 type Target = NewProfile | GameRow;
@@ -223,7 +224,11 @@ class GameAdmin {
 
   private async issue(target: NewProfile, expiresAt: Date | null, key: string): Promise<void> {
     const owner = await this.owner(target.userId);
-    const row = await this.service.create(target.userId, null, expiresAt, "tg:wg:" + key);
+    const requestId = gameIssueId(target.userId, key);
+    const row = await this.service.create(target.userId, null, expiresAt, requestId);
+    // A Telegram failure must not look like a failed grant or trigger a second profile.
+    await new GameNotices(this.ctx, this.db, this.config).sendReady(requestId)
+      .catch(() => console.warn("Не удалось проверить уведомление о выдаче игрового конфига", row.slot));
     const validity = row.expiresAt ? "до " + this.date(row.expiresAt) : "бессрочно";
     await show(this.ctx,
       `✅ Конфиг «${escape(row.displayName)}» выдан пользователю ${owner}. Действует ${validity}.`,

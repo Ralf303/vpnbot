@@ -3,10 +3,10 @@ import { DateTime } from "luxon";
 import type { AppConfig } from "./config.js";
 import type { AppDatabase } from "./database.js";
 import type { Prisma } from "./generated/prisma/client.js";
-import { daysUntilExpiry, formatDate, isRevocationDue } from "./time.js";
+import { daysUntilExpiry, formatDate, formatValidity, isRevocationDue } from "./time.js";
 
 const fields = {
-  slot: true, userId: true, status: true, syncAction: true, displayName: true, expiresAt: true,
+  slot: true, userId: true, issued: true, status: true, syncAction: true, displayName: true, expiresAt: true,
   user: { select: {
     telegramId: true, firstName: true, username: true,
     identities: { where: { provider: "telegram" }, select: { externalId: true, canMessage: true } },
@@ -18,7 +18,7 @@ type Notice = {
   profile: Profile;
   kind: string;
   localDate: string;
-  category: "admin" | "reminder" | "expired" | "extend" | "date";
+  category: "admin" | "reminder" | "expired" | "extend" | "date" | "ready";
   days: number;
 };
 
@@ -27,6 +27,8 @@ function enabled() {
 }
 
 const protocol = () => process.env.AWG_PUBLIC === "1" ? "AmneziaWG" : "WireGuard";
+const issuePrefix = "tg:wg:issue:";
+export const gameIssueId = (userId: number, key: string) => `${issuePrefix}${userId}:${key}`;
 
 function canMessage({ user }: Profile) {
   return !!user.telegramId && (!user.identities.length ||
@@ -69,12 +71,42 @@ function customerMessage(items: Notice[], timezone: string) {
 export class GameNotices {
   private running = false;
 
-  constructor(private readonly bot: Bot, private readonly db: AppDatabase, private readonly config: AppConfig) {}
+  constructor(private readonly bot: Pick<Bot, "api">, private readonly db: AppDatabase, private readonly config: AppConfig) {}
+
+  // Only new Telegram issues opt in. The admin handler and recovery job use the
+  // same event key, even if the SSH operation finishes after a process restart.
+  async sendReady(requestId?: string, now = DateTime.now()): Promise<boolean> {
+    if (!enabled()) return true;
+    const p = this.db.prisma;
+    const events = await p.gameEvent.findMany({
+      where: {
+        requestId: { startsWith: issuePrefix, ...(requestId ? { equals: requestId } : {}) },
+        action: "create", slot: { gt: 0 },
+        createdAt: { gte: now.minus({hours:24}).toJSDate(), lte: now.toJSDate() },
+      },
+      select: {slot:true, requestId:true, createdAt:true},
+    });
+    if (!events.length) return true;
+    const profiles = await p.gameProfile.findMany({
+      where: { slot: { in: events.map(e => e.slot!) }, status: "active", issued: true, syncAction: null,
+        notices: { none: { kind: "ready" } } },
+      select: fields,
+    });
+    for (const profile of profiles) {
+      const event = events.find(e => e.slot === profile.slot);
+      if (!event?.requestId.startsWith(gameIssueId(profile.userId, "")) ||
+          !profile.user.telegramId || !canMessage(profile) || (profile.expiresAt && +profile.expiresAt <= +now)) continue;
+      const localDate = DateTime.fromJSDate(event.createdAt, {zone:this.config.timezone}).toISODate()!;
+      if (!await this.deliver(profile.user.telegramId, [{profile, kind:"ready", localDate, category:"ready", days:0}])) return false;
+    }
+    return true;
+  }
 
   async run(now = DateTime.now()): Promise<void> {
     if (!enabled() || this.running) return;
     this.running = true;
     try {
+      if (!await this.sendReady(undefined, now)) return;
       const p = this.db.prisma;
       const local = now.setZone(this.config.timezone);
       const localDate = local.toISODate()!;
@@ -151,6 +183,7 @@ export class GameNotices {
       for (const item of batch) {
         const row = current.find(x => x.slot === item.profile.slot);
         if (!row || row.status !== item.profile.status || row.syncAction || row.userId !== item.profile.userId ||
+            (item.category === "ready" && (!row.issued || row.slot <= 0 || (row.expiresAt && +row.expiresAt <= Date.now()))) ||
             row.expiresAt?.getTime() !== item.profile.expiresAt?.getTime() ||
             (item.category !== "admin" && (!canMessage(row) || row.user.telegramId !== recipient))) continue;
         if (claimed.some(k => k.slot === row.slot && k.kind === item.kind && k.localDate === item.localDate)) {
@@ -168,7 +201,17 @@ export class GameNotices {
       }
       const first = items[0];
       if (!first) return true;
-      if (first.category === "admin") {
+      if (first.category === "ready") {
+        const { profile } = first;
+        const validity = formatValidity(profile.expiresAt?.toISOString() ?? null, this.config.timezone);
+        inFlight = true;
+        await this.bot.api.sendMessage(recipient,
+          `✅ Новый игровой конфиг готов.\n«${profile.displayName}» действует ${validity}.`,
+          { reply_markup: { inline_keyboard: [
+            [{ text: "🔎 Открыть конфиг", callback_data: `wg|card|${profile.slot}` }],
+            [{ text: "🏠 Главное меню", callback_data: "m" }],
+          ] } });
+      } else if (first.category === "admin") {
         const { profile } = first;
         const { user } = profile;
         const identity = user.username ? `@${user.username}` : user.firstName;
