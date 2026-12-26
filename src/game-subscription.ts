@@ -175,7 +175,7 @@ export class GameSubscriptionService {
     },txOptions);
   }
 
-  async create(userId:number,name:string,expiresAt:Date|null,requestId:string) {
+  async create(userId:number,name:string|null,expiresAt:Date|null,requestId:string) {
     const slot = await this.db.prisma.$transaction(async tx=>{
       await mutations(tx);
       const existing = await tx.gameEvent.findUnique({where:{requestId}});
@@ -187,7 +187,17 @@ export class GameSubscriptionService {
       if (existing || !requestId || (expiresAt!==null && !(expiresAt.getTime()>Date.now()))) throw Error("Неверные данные");
       const count = await tx.gameProfile.count({where:{...(this.awg?{slot:{gt:0}}:{}), OR:[{status:{not:"revoked"}},{syncAction:"disable"}]}});
       if (count>=252) throw Error("Нет свободных адресов");
-      const row = await tx.gameProfile.create({data:{userId,displayName:label(name),expiresAt,syncAction:"enable"}});
+      let displayName = name;
+      if (displayName === null) {
+        // Allocate under the mutation lock, once per request. Keep revoked numbers
+        // reserved and skip names already chosen manually by this user.
+        const previous = await tx.gameProfile.findMany({where:{userId,slot:{gt:0}},select:{displayName:true}});
+        const names = new Set(previous.map(r => r.displayName));
+        let n = previous.length + 1;
+        while (names.has(`Игровой #${n}`)) n++;
+        displayName = `Игровой #${n}`;
+      }
+      const row = await tx.gameProfile.create({data:{userId,displayName:label(displayName),expiresAt,syncAction:"enable"}});
       await tx.gameEvent.create({data:{requestId,slot:row.slot,action:"create",afterAt:expiresAt}});
       await tx.user.update({where:{id:userId},data:{gameEnabled:true}});
       return row.slot;

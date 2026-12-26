@@ -16,6 +16,7 @@ import { registerAwgPilot } from "./awg-menu.js";
 import { pilotEnabled } from "./awg-pilot.js";
 import { publicAwg } from "./awg-gateway.js";
 import { registerGameAdmin, clearGameAdminText, handleGameAdminText } from "./game-admin.js";
+import { adminTermKeyboard, presetDuration } from "./admin-terms.js";
 import type { GameProfileService } from "./game-profile-service.js";
 import { EgressAdmin, type EmergencyReply } from "./egress-admin.js";
 import { keyboard as vkKeyboard } from "./vk-bot.js";
@@ -1686,7 +1687,8 @@ export function createBot(
     }
     let expiresAt: string | null = null;
     if (period !== "confirm") {
-      const duration = period === "6m" ? { months: 6 } : period === "1y" ? { years: 1 } : { days: Number(period) };
+      const duration = presetDuration(period);
+      if (!duration) return showAlert(ctx, "Выберите срок заново.");
       const date = extendedExpiryDate(target.kind === "change" ? target.expiresAt : null, duration, appConfig.timezone);
       expiresAt = expiryFromDate(date, appConfig.timezone);
       if (!expiresAt) return showAlert(ctx, "Не удалось определить срок действия.");
@@ -2218,18 +2220,8 @@ async function showDateMenu(
     : target.expiresAt === null
       ? "Сейчас конфиг действует бессрочно. Чтобы ограничить срок, укажите дату или выберите период с сегодняшнего дня."
       : `Сейчас конфиг действует ${formatValidity(target.expiresAt, timezone)}. Период прибавится к дате окончания. Если срок истёк, отсчёт начнётся сегодня.`;
-  const keyboard = new InlineKeyboard()
-    .text("+30 дней", `dt|${key}|30`)
-    .text("+60 дней", `dt|${key}|60`)
-    .text("+90 дней", `dt|${key}|90`)
-    .row()
-    .text("+6 месяцев", `dt|${key}|6m`)
-    .text("+1 год", `dt|${key}|1y`)
-    .row()
-    .text("📅 Указать дату", `dt|${key}|date`);
-  if (target.kind !== "change" || target.expiresAt !== null)
-    keyboard.text("♾ Бессрочно", `dt|${key}|forever`);
-  await edit(ctx, `📅 ${title}\n\n${instructions}`, keyboard.row().text("⬅️ Назад", back));
+  const keyboard = adminTermKeyboard(`dt|${key}|`, back, target.kind !== "change" || target.expiresAt !== null);
+  await edit(ctx, `📅 ${title}\n\n${instructions}`, keyboard);
 }
 
 async function showLegacyClients(

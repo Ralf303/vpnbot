@@ -221,6 +221,24 @@ describe("WireGuard subscription lifecycle", () => {
     expect(await service.stats()).toMatchObject({ active: 1, permanent: 0, eligible: 1, monthly: 100 });
   });
 
+  it("numbers new profiles per user, ignoring slot zero and reserving revoked and manually chosen names", async () => {
+    await service.importExisting(true);
+    const one = await service.create(userId, null, paidUntil, "auto-1");
+    expect(one.displayName).toBe("Игровой #1");
+    await service.change(one.slot,"revoke","","remove-1");
+    const second = await service.create(userId, null, null, "auto-2");
+    expect(second.displayName).toBe("Игровой #2");
+    await service.rename("200",second.slot,"Игровой #3");
+    const [a,b,repeat] = await Promise.all([
+      service.create(userId,null,paidUntil,"auto-a"),
+      restart().create(userId,null,paidUntil,"auto-b"),
+      restart().create(userId,null,paidUntil,"auto-a"),
+    ]);
+    expect(repeat.slot).toBe(a.slot);
+    expect([a.displayName,b.displayName].sort()).toEqual(["Игровой #4","Игровой #5"]);
+    expect((await service.create(adminId,null,null,"owner-1")).displayName).toBe("Игровой #1");
+  });
+
   it("issues multiple slots per owner, handles duplicated actions and rejects another user's access", async () => {
     await service.importExisting(true);
     const [a, again] = await Promise.all([service.create(userId, "A", paidUntil, "a"), restart().create(userId, "A", paidUntil, "a")]);

@@ -7,18 +7,19 @@ import type { AppDatabase } from "./database.js";
 import type { GameRow, GameSubscriptionService } from "./game-subscription.js";
 import { massExtensionPeriod, parseExtensionDays } from "./mass-extension.js";
 import { expiryFromDate, extendedExpiryDate } from "./time.js";
+import { adminTermKeyboard, presetDuration } from "./admin-terms.js";
 
-type NewProfile = { userId: number; name: string };
+type NewProfile = { userId: number };
 type Target = NewProfile | GameRow;
 type Change = "rename" | "extend" | "date" | "permanent" | "suspend" | "resume" | "revoke";
 type Operation =
-  | { kind: "create"; target: NewProfile; expiresAt: Date | null }
+  | { kind: "create"; target: NewProfile }
   | { kind: "change"; row: GameRow; action: Change; value: string }
   | { kind: "bulk"; days: number; count: number };
 type Step =
-  | { kind: "name"; userId: number }
   | { kind: "rename"; row: GameRow }
-  | { kind: "period" | "date" | "days"; target: Target }
+  | { kind: "period" | "date"; target: Target }
+  | { kind: "days"; target: GameRow }
   | { kind: "bulkDays" }
   | { kind: "confirm"; operation: Operation };
 
@@ -181,11 +182,17 @@ class GameAdmin {
   }
 
   private async periods(target: Target): Promise<void> {
+    if (!("slot" in target)) {
+      const owner = await this.owner(target.userId);
+      const today = this.date(new Date());
+      const key = this.save({ kind: "period", target });
+      return show(this.ctx,
+        `📅 Выдать новый конфиг ${protocol()} пользователю ${owner}\n\nСрок считается с сегодняшнего дня (${today}).`,
+        adminTermKeyboard(`wgax|pick|${key}|`, back(target)));
+    }
     const key = this.save({ kind: "period", target });
-    const title = "slot" in target ? `Изменить срок ${protocol()} для «${target.displayName}»` : `Выдать игровой конфиг «${target.name}»`;
-    const text = !("slot" in target)
-      ? "Срок считается с сегодняшнего дня."
-      : target.expiresAt
+    const title = `Изменить срок ${protocol()} для «${target.displayName}»`;
+    const text = target.expiresAt
         ? `Сейчас конфиг действует до ${this.date(target.expiresAt)}. Период прибавится к дате окончания. Если срок истёк, отсчёт начнётся сегодня.`
         : "Сейчас конфиг действует бессрочно. Чтобы ограничить срок, укажите дату или выберите период с сегодняшнего дня.";
     const keys = new InlineKeyboard();
@@ -194,29 +201,34 @@ class GameAdmin {
       if (code === "3m" || code === "1y") keys.row();
     }
     keys.text("Число дней", `wgax|pick|${key}|days`).text("📅 Указать дату", `wgax|pick|${key}|date`).row();
-    if (!("slot" in target) || target.expiresAt) keys.text("♾ Бессрочно", `wgax|pick|${key}|permanent`).row();
+    if (target.expiresAt) keys.text("♾ Бессрочно", `wgax|pick|${key}|permanent`).row();
     keys.text("⬅️ Назад", back(target));
     await show(this.ctx, `📅 <b>${escape(title)}</b>\n\n${text}`, keys);
   }
 
-  private async term(target: Target, action: "extend" | "date", value: string): Promise<void> {
+  private async term(target: GameRow, action: "extend" | "date", value: string): Promise<void> {
     let iso = value;
     if (action === "extend") {
       const period = massExtensionPeriod(value);
       if (!period) throw new Error("Invalid duration");
-      const from = "slot" in target && target.expiresAt ? target.expiresAt : new Date();
+      const from = target.expiresAt ?? new Date();
       iso = extendedExpiryDate(from.toISOString(), period.duration, this.config.timezone);
     }
     const expiry = expiryFromDate(iso, this.config.timezone);
     if (!expiry || Date.parse(expiry) <= Date.now()) throw new Error("Invalid expiry");
     const expiresAt = new Date(expiry);
-    if ("slot" in target) {
-      await this.confirm({ kind: "change", row: target, action, value },
-        `Новый срок до <b>${this.date(expiresAt)}</b> включительно.`);
-    } else {
-      await this.confirm({ kind: "create", target, expiresAt },
-        `Выдать игровой конфиг до <b>${this.date(expiresAt)}</b> включительно?`);
-    }
+    await this.confirm({ kind: "change", row: target, action, value },
+      `Новый срок до <b>${this.date(expiresAt)}</b> включительно.`);
+  }
+
+  private async issue(target: NewProfile, expiresAt: Date | null, key: string): Promise<void> {
+    const owner = await this.owner(target.userId);
+    const row = await this.service.create(target.userId, null, expiresAt, "tg:wg:" + key);
+    const validity = row.expiresAt ? "до " + this.date(row.expiresAt) : "бессрочно";
+    await show(this.ctx,
+      `✅ Конфиг «${escape(row.displayName)}» выдан пользователю ${owner}. Действует ${validity}.`,
+      new InlineKeyboard().text("🔎 Открыть конфиг", back(row)).row()
+        .text("👤 К пользователю", `au|${row.userId}`));
   }
 
   private async bulk(days: number): Promise<void> {
@@ -228,14 +240,13 @@ class GameAdmin {
 
   private async confirm(operation: Operation, detail: string): Promise<void> {
     const target = operation.kind === "bulk" ? null : operation.kind === "change" ? operation.row : operation.target;
-    const who = target
-      ? [await this.owner(target.userId), `🎮 <b>${escape("slot" in target ? target.displayName : target.name)}</b>`, ""]
-      : [];
+    const who = target ? [await this.owner(target.userId)] : [];
+    if (operation.kind === "change") who.push(`🎮 <b>${escape(operation.row.displayName)}</b>`, "");
     if (operation.kind === "change") who.push(`Текущий срок   ${this.date(operation.row.expiresAt)}`);
     const key = this.save({ kind: "confirm", operation });
     const keys = new InlineKeyboard();
     if (operation.kind === "change" && operation.action === "revoke") keys.text("⛔ Подтвердить отзыв", `wgax|ok|${key}`).danger();
-    else keys.text("✅ Подтвердить", `wgax|ok|${key}`).success();
+    else keys.text(operation.kind === "create" ? "✅ Подтвердить бессрочный доступ" : "✅ Подтвердить", `wgax|ok|${key}`).success();
     keys.row().text("❌ Отмена", target ? back(target) : "wgstats");
     await show(this.ctx, [`<b>Подтверждение · ${protocol()}</b>`, "", ...who, detail].join("\n"), keys);
   }
@@ -249,12 +260,7 @@ class GameAdmin {
       return show(this.ctx, `✅ Продлено игровых конфигов   <b>${changed}</b>\nДобавлено по ${operation.days} дн.`,
         new InlineKeyboard().text("📊 " + protocol(), "wgstats").text("🛠 Админ-панель", "a"));
     }
-    if (operation.kind === "create") {
-      const { target, expiresAt } = operation;
-      if (expiresAt && expiresAt.getTime() <= Date.now()) return show(this.ctx, "Выберите новую дату окончания.", cancel(back(target)));
-      const row = await this.service.create(target.userId, target.name, expiresAt, requestId);
-      return this.card(row, "✅ Игровой конфиг создан.");
-    }
+    if (operation.kind === "create") return this.issue(operation.target, null, key);
     const { row, action, value } = operation;
     if (row.slot <= 0) throw new Error("Reserved slot");
     const current = await this.service.get(row.slot);
@@ -295,27 +301,34 @@ class GameAdmin {
       if (action === "ok" && draft?.step.kind === "confirm") return await this.apply(draft.step.operation, draft.key);
       if (action === "pick" && draft?.step.kind === "period" && option) {
         const target = draft.step.target;
+        if (option === "date") {
+          this.save({ kind: "date", target });
+          return await show(this.ctx, "📅 Отправьте дату окончания в формате ГГГГ-ММ-ДД.", cancel(back(target)));
+        }
+        if (!("slot" in target)) {
+          if (option === "forever") return await this.confirm({ kind: "create", target },
+            "Выдать игровой конфиг бессрочно? Напоминаний о продлении и отключения по сроку не будет.");
+          const duration = presetDuration(option);
+          if (!duration) return await this.periods(target);
+          const date = extendedExpiryDate(null, duration, this.config.timezone);
+          const expiry = expiryFromDate(date, this.config.timezone);
+          if (!expiry) throw new Error("Invalid expiry");
+          return await this.issue(target, new Date(expiry), draft.key);
+        }
         if (option === "permanent") {
-          if ("slot" in target) {
-            if (!target.expiresAt) return await this.card(target);
-            return await this.confirm({ kind: "change", row: target, action: "permanent", value: "" },
-              "Сделать доступ бессрочным?" + (target.status === "suspended" ? " Ручная пауза сохранится." : ""));
-          }
-          return await this.confirm({ kind: "create", target, expiresAt: null }, "Выдать игровой конфиг бессрочно?");
+          if (!target.expiresAt) return await this.card(target);
+          return await this.confirm({ kind: "change", row: target, action: "permanent", value: "" },
+            "Сделать доступ бессрочным?" + (target.status === "suspended" ? " Ручная пауза сохранится." : ""));
         }
-        if (option === "date" || option === "days") {
-          this.save({ kind: option, target });
-          return await show(this.ctx, option === "date" ? "📅 Отправьте дату окончания в формате ГГГГ-ММ-ДД." : "Отправьте число дней от 1 до 3650.", cancel(back(target)));
+        if (option === "days") {
+          this.save({ kind: "days", target });
+          return await show(this.ctx, "Отправьте число дней от 1 до 3650.", cancel(back(target)));
         }
+        if (!massExtensionPeriod(option)) return await this.periods(target);
         return await this.term(target, "extend", option);
       }
       if (data.startsWith("wga|")) return await this.list(Number(action), Number(key ?? 0));
-      if (action === "new") {
-        const userId = Number(key);
-        const owner = await this.owner(userId);
-        this.save({ kind: "name", userId });
-        return await show(this.ctx, `🎮 <b>Новый игровой конфиг</b>\n${owner}\n\nОтправьте название длиной до 40 символов.`, cancel(`wga|${userId}`));
-      }
+      if (action === "new") return await this.periods({ userId: Number(key) });
       const slot = Number(data.startsWith("wgac|") ? action : key);
       if (!Number.isSafeInteger(slot) || slot < 0 || (slot === 0 && data !== "wgac|0")) throw new Error("Reserved slot");
       const row = await this.service.get(slot);
@@ -345,21 +358,28 @@ class GameAdmin {
     if (!draft || draft.step.kind === "confirm" || draft.step.kind === "period") return false;
     const step = draft.step;
     const value = raw.trim();
-    if (step.kind === "name" || step.kind === "rename") {
+    if (step.kind === "rename") {
       if (!value || value.length > 40 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(raw)) {
         await this.ctx.reply("Название должно содержать от 1 до 40 символов в одну строку.");
-      } else if (step.kind === "name") await this.periods({ userId: step.userId, name: value });
-      else await this.confirm({ kind: "change", row: step.row, action: "rename", value }, `Новое название   <b>${escape(value)}</b>`);
+      } else await this.confirm({ kind: "change", row: step.row, action: "rename", value }, `Новое название   <b>${escape(value)}</b>`);
     } else if (step.kind === "date") {
       const date = value.replace(/^(\d{2})\.(\d{2})\.(\d{4})$/, "$3-$2-$1");
       const iso = expiryFromDate(date, this.config.timezone);
       if (!iso || Date.parse(iso) <= Date.now()) await this.ctx.reply("Укажите сегодняшнюю или более позднюю дату в формате ГГГГ-ММ-ДД.");
-      else await this.term(step.target, "date", date);
+      else if ("slot" in step.target) await this.term(step.target, "date", date);
+      else {
+        const id = this.config.adminTelegramId;
+        if (running.has(id)) return true;
+        clearGameAdminText(id);
+        running.add(id);
+        try { await this.issue(step.target, new Date(iso), draft.key); }
+        finally { running.delete(id); }
+      }
     } else {
       const days = parseExtensionDays(value);
       if (!days) await this.ctx.reply("Отправьте целое число от 1 до 3650.");
       else if (step.kind === "bulkDays") await this.bulk(days);
-      else await this.term(step.target, "extend", days + "d");
+      else if (step.kind === "days") await this.term(step.target, "extend", days + "d");
     }
     return true;
   }
@@ -379,7 +399,7 @@ export function registerGameAdmin(bot: Bot, service: GameSubscriptionService, ap
     /^wgax\|bulk(?:\|\d{1,4})?$/,
     /^wgax\|(?:new|month|period|rename|suspend|resume|revoke)\|[1-9]\d{0,9}$/,
     /^wgax\|ok\|[\w-]{16}$/,
-    /^wgax\|pick\|[\w-]{16}\|(?:1m|3m|6m|1y|date|days|permanent)$/,
+    /^wgax\|pick\|[\w-]{16}\|(?:30|60|90|1m|3m|6m|1y|date|days|permanent|forever)$/,
   ];
   bot.callbackQuery(routes, async ctx => {
     if (!isAdmin(ctx, appConfig)) return;

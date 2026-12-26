@@ -24,7 +24,8 @@ function harness() {
   const mock = {
     list: vi.fn(async () => [row]), get: vi.fn(async (slot: number) => slot === row.slot ? { ...row } : null),
     change: vi.fn(async (_slot: number, _action: string, _value: string, _key: string) => row),
-    create: vi.fn(async (_id: number, _name: string, _date: Date | null, _key: string) => row),
+    create: vi.fn(async (userId: number, name: string | null, expiresAt: Date | null, _key: string) =>
+      ({ ...row, userId, displayName: name ?? "Игровой #1", expiresAt })),
     stats: vi.fn(async () => stats), activity: vi.fn(async () => new Map([[73, 100000]])),
     extendAll: vi.fn(async (_days: number, _key: string) => 5),
   };
@@ -62,6 +63,7 @@ function harness() {
 afterEach(() => {
   clearGameAdminText("100");
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe("WireGuard admin", () => {
@@ -139,41 +141,78 @@ describe("WireGuard admin", () => {
     expect(h.button("⬅️ Назад")).toBe("wgac|73");
   });
 
-  it("creates a named profile with an exact local expiry after confirmation", async () => {
+  it("opens the OpenVPN term picker without a name and consumes a valid custom date only once", async () => {
+    vi.stubEnv("AWG_PUBLIC","1");
     const h = harness();
     h.mock.list.mockResolvedValueOnce([]);
     await h.press("wga|55");
     expect(h.last().text).toContain("пока нет");
     await h.press(h.button("Выдать"));
-    expect(h.last().text).toContain("Отправьте название");
-    await h.say("Чужой ввод", 201);
-    await h.say("две\nстроки");
-    expect(h.last().text).toContain("от 1 до 40");
-    await h.say("  Гонки  ");
+    expect(h.last().text).toContain("Выдать новый конфиг AmneziaWG");
+    expect(h.last().text).toContain("@owner&lt;&amp;&gt;");
+    expect(h.last().text).not.toContain("название");
+    expect(h.last().reply_markup?.inline_keyboard.map(r => r.map(b => b.text))).toEqual([
+      ["+30 дней", "+60 дней", "+90 дней"], ["+6 месяцев", "+1 год"],
+      ["📅 Указать дату", "♾ Бессрочно"], ["⬅️ Назад"],
+    ]);
+    expect(h.button("Назад")).toBe("wga|55");
     await h.press(h.button("📅 Указать дату"));
     expect(h.last().text).toContain("Отправьте дату");
+    await h.say("2099-02-01", 201);
     await h.say("31.02.2099");
     expect(h.last().text).toContain("ГГГГ-ММ-ДД");
+    expect(h.mock.create).not.toHaveBeenCalled();
+    await Promise.all([h.say("2099-02-01"), h.say("2099-02-01")]);
+    expect(h.mock.create).toHaveBeenCalledExactlyOnceWith(55, null, new Date("2099-02-01T20:59:59.999Z"), expect.any(String));
+    expect(h.last().text).toContain("Игровой #1");
+    expect(h.button("Открыть конфиг")).toBe("wgac|73");
+    expect(h.button("К пользователю")).toBe("au|55");
+  });
+
+  it.each([
+    ["+30 дней","2027-03-02"], ["+60 дней","2027-04-01"], ["+90 дней","2027-05-01"],
+    ["+6 месяцев","2027-07-31"], ["+1 год","2028-01-31"],
+  ])("issues immediately for %s exactly once, ignoring stale or foreign buttons", async (label,date) => {
+    vi.useFakeTimers({toFake:["Date"]});
+    vi.setSystemTime(new Date("2027-01-30T21:15:00Z")); // January 31 in Moscow
+    const h = harness();
+    await h.press("wgax|new|56");
+    const old = h.button(label);
+    await h.press("wgax|new|55");
+    const pick = h.button(label);
+    await h.press(old);
+    await h.press(pick,201);
+    await h.press(pick,100,true);
+    expect(h.mock.create).not.toHaveBeenCalled();
+    await Promise.all([h.press(pick),h.press(pick)]);
+    await h.press(pick);
+    expect(h.mock.create).toHaveBeenCalledExactlyOnceWith(55,null,new Date(date+"T20:59:59.999Z"),expect.any(String));
+  });
+
+  it("cancels new access without issuing a profile",async () => {
+    const h = harness();
+    await h.press("wgax|new|55");
+    const old = h.button("+30");
+    await h.press(h.button("Назад"));
+    await h.press(old);
+    await h.press("wgax|new|55");
+    await h.press(h.button("Указать дату"));
+    await h.press(h.button("Отмена"));
     await h.say("2099-02-01");
     expect(h.mock.create).not.toHaveBeenCalled();
-    const ok = h.button("Подтвердить");
-    await h.press(ok);
-    await h.press(ok);
-    expect(h.mock.create).toHaveBeenCalledTimes(1);
-    expect(h.mock.create).toHaveBeenCalledWith(55, "Гонки", new Date("2099-02-01T20:59:59.999Z"), expect.any(String));
   });
 
   it("requires confirmation for an indefinite grant on both new and existing profiles", async () => {
     const h = harness();
     await h.press("wgax|new|55");
-    await h.say("Руль");
     await h.press(h.button("Бессрочно"));
     expect(h.last().text).toContain("бессрочно");
     expect(h.mock.create).not.toHaveBeenCalled();
     const ok = h.button("Подтвердить");
     await h.press(ok);
     await h.press(ok);
-    expect(h.mock.create).toHaveBeenCalledExactlyOnceWith(55, "Руль", null, expect.any(String));
+    expect(h.mock.create).toHaveBeenCalledExactlyOnceWith(55, null, null, expect.any(String));
+    expect(h.last().text).toContain("Действует бессрочно");
     await h.press("wgax|period|73");
     await h.press(h.button("Бессрочно"));
     expect(h.mock.change).not.toHaveBeenCalled();
