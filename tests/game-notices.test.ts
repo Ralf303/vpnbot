@@ -46,7 +46,7 @@ describe("Уведомления WireGuard", () => {
     expect(await db.prisma.gameNotice.count()).toBe(0);
   });
 
-  it("группирует сроки 3/2/1/сегодня только после часа напоминаний, без повторов", async () => {
+  it("группирует сроки за 3, 2 и 1 день как OpenVPN, только после часа напоминаний и без повторов", async () => {
     await db.prisma.gameProfile.createMany({ data: [
       { slot: 0, userId, displayName: "Без срока", expiresAt: null, issued: true },
       { slot: 1, userId, displayName: "Телефон", expiresAt: expiry(1), issued: true },
@@ -67,9 +67,9 @@ describe("Уведомления WireGuard", () => {
     await job.run(now.plus({ hours: 1 }));
     expect(sendMessage).toHaveBeenCalledTimes(2);
     expect(sendMessage).toHaveBeenCalledWith("1", expect.stringContaining("@test (Telegram ID 200) осталось 3 дня"),
-      { reply_markup: { inline_keyboard: [[{ text: "📅 Продлить", callback_data: "wgac|4" }]] } });
+      { reply_markup: { inline_keyboard: [[{ text: "📅 Продлить", callback_data: "wgax|period|4" }]] } });
     const text = sendMessage.mock.calls.find(([id]) => id === "200")![1];
-    expect(text).toContain("Уже сегодня» — сегодня, 29.12.2026");
+    expect(text).not.toContain("Уже сегодня");
     expect(text).toContain("Телефон» — через 1 день, до 30.12.2026");
     expect(text).toContain("Ноутбук» — через 2 дня");
     expect(text).toContain("Не переехал» — через 3 дня");
@@ -78,8 +78,39 @@ describe("Уведомления WireGuard", () => {
     expect(sendMessage).toHaveBeenCalledWith("200", text, { reply_markup: {
       inline_keyboard: [[{ text: "💬 Сообщить об оплате", url: config.contactUrl }]],
     } });
-    expect(await db.prisma.gameNotice.count()).toBe(5);
+    expect(await db.prisma.gameNotice.count()).toBe(4);
     expect(await db.prisma.notification.count()).toBe(0);
+  });
+
+  it("напоминает три утра подряд без отправки в день окончания и без дублей при рестарте", async () => {
+    vi.stubEnv("AWG_PUBLIC", "1");
+    const start = now.set({minute:0});
+    const target = start.plus({months:1}).endOf("day");
+    await db.prisma.gameProfile.create({ data: {
+      userId, slot: 77, displayName: "Ралли", expiresAt: target.toJSDate(), issued: true,
+    } });
+    await job.run(start);
+    await db.prisma.gameEvent.create({data:{
+      slot:77, action:"launch-month", requestId:"launch-month:77", afterAt:target.toJSDate(),
+      createdAt:start.plus({minutes:1}).toJSDate(),
+    }});
+    await job.run(start.plus({minutes:5}));
+    expect(sendMessage).not.toHaveBeenCalled();
+    for (const days of [4,3,2,1,0]) {
+      const morning = target.minus({days}).startOf("day").plus({hours:config.reminderHour});
+      const before = sendMessage.mock.calls.length;
+      await job.run(morning.minus({minutes:1}));
+      expect(sendMessage).toHaveBeenCalledTimes(before);
+      await job.run(morning);
+      await new GameNotices(bot, db, config).run(morning.plus({minutes:5}));
+      expect(sendMessage).toHaveBeenCalledTimes(before + (days === 3 ? 2 : [1,2].includes(days) ? 1 : 0));
+    }
+    expect(sendMessage.mock.calls.map(([id]) => id)).toEqual(["1","200","200","200"]);
+    for (const [i, days] of [3,2,1].entries()) {
+      const message = sendMessage.mock.calls[i+1]![1];
+      expect(message).toContain("AmneziaWG");
+      expect(message).toContain("через " + days + " ");
+    }
   });
 
   it("отменяет устаревшие напоминания после отзыва, продления или запрета сообщений", async () => {

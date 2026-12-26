@@ -4,7 +4,7 @@ services:
       AWG_PUBLIC: "1"
       GAME_SUBSCRIPTIONS: all
       GAME_EXPIRY_ENABLED: "true"
-      GAME_NOTICES_ENABLED: "false"
+      GAME_NOTICES_ENABLED: "true"
     volumes:
       - type: bind
         source: ./secrets/awg_service

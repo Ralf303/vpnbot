@@ -46,8 +46,7 @@ function customerMessage(items: Notice[], timezone: string) {
       : `⚠️ Скоро закончится срок действия нескольких игровых VPN-конфигов ${protocol()}`;
     const lines = reminders.map(({ profile, days }) => {
       const date = formatDate(profile.expiresAt!.toISOString(), timezone);
-      const when = days === 0 ? `сегодня, ${date}` : `через ${days} ${days === 1 ? "день" : "дня"}, до ${date}`;
-      return `• «${profile.displayName}» — ${when}`;
+      return `• «${profile.displayName}» — через ${days} ${days === 1 ? "день" : "дня"}, до ${date}`;
     });
     sections.push(`${heading}\n\n${lines.join("\n")}`);
   }
@@ -101,7 +100,7 @@ export class GameNotices {
         const { slot, status, expiresAt, user } = profile;
         if (!expiresAt || slot <= 0 || profile.syncAction || (status !== "active" && status !== "expired")) continue;
         const days = daysUntilExpiry(expiresAt.toISOString(), this.config.timezone, now);
-        const remind = status === "active" && local.hour >= this.config.reminderHour && days >= 0 && days <= 3;
+        const remind = status === "active" && local.hour >= this.config.reminderHour && [1, 2, 3].includes(days);
         if (remind && days === 3) admins.push({ profile, kind: "admin_expires_3", localDate, category: "admin", days });
         if (!user.telegramId || !canMessage(profile)) continue;
         const batch = batches.get(user.telegramId) ?? [];
@@ -178,7 +177,7 @@ export class GameNotices {
         inFlight = true;
         await this.bot.api.sendMessage(recipient,
           `⏳ У ${identity} (${reference}) осталось 3 дня до окончания игрового конфига «${profile.displayName}» (${date}).`,
-          { reply_markup: { inline_keyboard: [[{ text: "📅 Продлить", callback_data: `wgac|${profile.slot}` }]] } });
+          { reply_markup: { inline_keyboard: [[{ text: "📅 Продлить", callback_data: `wgax|period|${profile.slot}` }]] } });
       } else {
         const renew = items.some(i => i.category === "reminder" || i.category === "expired");
         const button = renew ? { text: "💬 Сообщить об оплате", url: this.config.contactUrl }
